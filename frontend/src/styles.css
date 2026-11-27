@@ -163,3 +163,21 @@ h1, h2, h3, h4, p { margin: 0; }
   .chat-message { max-width: 96%; }
   .composer .primary { width: auto; }
 }
+
+.answer-exports {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.answer-exports a {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--accent);
+  font-weight: 650;
+}
+.answer-exports a:hover { background: #e5efff; border-color: #bfd4f9; }

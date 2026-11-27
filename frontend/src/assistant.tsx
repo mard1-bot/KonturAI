@@ -139,6 +139,17 @@ export function Chat({ initialId, onConversation, onSource }: {
                   ))}
                 </div>
               )}
+              {item.role === 'assistant' && conversation && (
+                <div className="answer-exports" role="group" aria-label="Скачать ответ">
+                  <span>Скачать</span>
+                  {(['docx', 'pdf'] as const).map(format => (
+                    <a key={format} href={`${endpoint}/${conversation}/messages/${item.id}/export/${format}`} download
+                      aria-label={`Скачать ответ в ${format.toUpperCase()}`}>
+                      {format.toUpperCase()}
+                    </a>
+                  ))}
+                </div>
+              )}
             </article>
           ))}
           {pendingQuestion && <article className="chat-message user"><h2>Вы</h2><p>{pendingQuestion}</p></article>}

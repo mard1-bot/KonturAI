@@ -3,14 +3,16 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import UTC, datetime
+from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, StringConstraints
-from typing import Annotated
 
 from .assistant import UNCERTAIN, ModelError, Ollama, chunks, compose_prompt, find_sources
+
+from .exports import MEDIA_TYPES, ExportSource, PdfFontError, render_docx, render_pdf
 
 WORKSPACE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversations (
@@ -131,6 +133,36 @@ def workspace_router(connect: Callable[[], sqlite3.Connection], runtime: Ollama)
                 "SELECT id, role, text, sources FROM messages WHERE conversation_id = ? ORDER BY id", (conversation_id,),
             )
             return [{**dict(row), "sources": json.loads(row["sources"])} for row in rows]
+
+    @router.get("/conversations/{conversation_id}/messages/{message_id}/export/{file_format}")
+    def export_message(request: Request, conversation_id: str, message_id: int, file_format: str):
+        if file_format not in MEDIA_TYPES:
+            raise HTTPException(status_code=404, detail="Доступны форматы DOCX и PDF.")
+        with closing(connect()) as connection:
+            message = connection.execute(
+                """SELECT text, sources FROM messages
+                WHERE conversation_id = ? AND id = ? AND role = 'assistant'""",
+                (conversation_id, message_id),
+            ).fetchone()
+            if message is None:
+                raise HTTPException(status_code=404, detail="Ответ не найден.")
+            sources = []
+            for source in json.loads(message["sources"]):
+                document_id = source["document_id"]
+                available = connection.execute("SELECT 1 FROM documents WHERE id = ?", (document_id,)).fetchone()
+                url = str(request.url_for("download_document", document_id=document_id)) if available else None
+                sources.append(ExportSource(source["name"], source["label"], source["text"], url))
+
+        try:
+            render = render_docx if file_format == "docx" else render_pdf
+            content = render(message["text"], sources)
+        except PdfFontError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+        return Response(content, media_type=MEDIA_TYPES[file_format], headers={
+            "Content-Disposition": f'attachment; filename="konturai-answer-{message_id}.{file_format}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        })
 
     @router.delete("/conversations/{conversation_id}", status_code=204)
     def delete_conversation(conversation_id: str):

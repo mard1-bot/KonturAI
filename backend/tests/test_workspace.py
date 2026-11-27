@@ -93,3 +93,47 @@ def test_missing_evidence_invalid_citation_and_model_failure(tmp_path):
         runtime.unavailable = True
         assert ask(client, path, "Другой вопрос")[-1] == {"type": "error", "text": "Модель недоступна."}
         assert len(client.get(path).json()) == 4
+
+
+def test_export_saved_answer_as_docx_and_pdf(tmp_path):
+    from io import BytesIO
+
+    from docx import Document
+    from pypdf import PdfReader
+
+    with TestClient(create_app(tmp_path, runtime=ModelFixture())) as client:
+        name = "Заявка & согласование.txt"
+        excerpt = "Срок согласования заявки — два дня."
+        original = client.post("/api/documents", files={"file": (name, excerpt.encode())}).json()
+        conversation = client.post("/api/conversations").json()
+        path = f"/api/conversations/{conversation['id']}"
+        question, answer = ask(client, path, "Каков срок согласования заявки?")[-1]["messages"]
+        export_path = f"{path}/messages/{answer['id']}/export"
+        source_url = f"http://testserver/api/documents/{original['id']}/download"
+
+        response = client.get(f"{export_path}/docx")
+        assert response.status_code == 200
+        assert response.headers["content-disposition"].endswith(f'konturai-answer-{answer["id"]}.docx"')
+        assert response.headers["cache-control"] == "no-store"
+        document = Document(BytesIO(response.content))
+        docx_text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+        assert all(item in docx_text for item in (answer["text"], "Источники", name, excerpt))
+        assert any(relation.is_external and relation.target_ref == source_url for relation in document.part.rels.values())
+
+        response = client.get(f"{export_path}/pdf")
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "application/pdf"
+        pdf = PdfReader(BytesIO(response.content))
+        pdf_text = "\n".join(page.extract_text() for page in pdf.pages)
+        assert all(item in pdf_text for item in (answer["text"], "Источники", name, excerpt))
+        assert pdf.pages[0]["/Annots"][0].get_object()["/A"]["/URI"] == source_url
+
+        assert client.get(f"{path}/messages/{question['id']}/export/pdf").status_code == 404
+        assert client.get(f"{export_path}/txt").status_code == 404
+        other = client.post("/api/conversations").json()["id"]
+        assert client.get(f"/api/conversations/{other}/messages/{answer['id']}/export/pdf").status_code == 404
+
+        client.delete(f"/api/documents/{original['id']}").raise_for_status()
+        deleted = PdfReader(BytesIO(client.get(f"{export_path}/pdf").content))
+        assert excerpt in deleted.pages[0].extract_text()
+        assert "/Annots" not in deleted.pages[0]
