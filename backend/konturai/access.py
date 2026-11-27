@@ -2,7 +2,9 @@ import asyncio
 import base64
 import binascii
 import hmac
+import os
 from ipaddress import ip_address
+from pathlib import Path
 from urllib.parse import SplitResult, urlsplit
 
 from starlette.datastructures import Headers
@@ -32,13 +34,32 @@ def origin_of(parts: SplitResult) -> str:
     return f"{parts.scheme}://{authority}"
 
 
+def read_password() -> str:
+    if os.getenv("KONTURAI_PASSWORD") or os.getenv("KONTURAI_LEGACY_PASSWORD_CONFIGURED") == "1":
+        raise ValueError("Перенесите пароль из KONTURAI_PASSWORD в файл KONTURAI_PASSWORD_FILE.")
+    path = os.getenv("KONTURAI_PASSWORD_FILE")
+    if not path:
+        return ""
+    try:
+        with Path(path).open(encoding="utf-8") as secret:
+            raw = secret.read(1027)
+            password = raw.rstrip("\r\n")
+    except (OSError, UnicodeError) as error:
+        raise ValueError("Не удалось прочитать файл пароля КонтурAI.") from error
+    if len(raw) > 1026 or not password.strip() or len(password) > 1024 or "\n" in password or "\r" in password:
+        raise ValueError("Файл пароля должен содержать одну непустую строку длиной до 1024 символов.")
+    return password
+
+
 class AccessPolicy:
     def __init__(self, app: ASGIApp, *, public_origin: str, password: str, local_gateway: str = ""):
         self.app = app
         self.local_gateway = local_gateway
         self.public = parse_origin(public_origin) if public_origin else None
-        if self.public and self.public.hostname not in LOCAL_HOSTS and (self.public.scheme != "https" or not password):
-            raise ValueError("KONTURAI_PUBLIC_ORIGIN для сетевого доступа требует HTTPS и KONTURAI_PASSWORD.")
+        if password and (not self.public or self.public.scheme != "https"):
+            raise ValueError("Для входа по паролю задайте KONTURAI_PUBLIC_ORIGIN с HTTPS.")
+        if self.public and self.public.hostname not in LOCAL_HOSTS and not password:
+            raise ValueError("Для сетевого адреса нужны HTTPS и KONTURAI_PASSWORD_FILE.")
         self.credentials = f"konturai:{password}".encode() if password else None
 
     def request_origin(self, scheme: str, headers: Headers) -> str:
@@ -52,19 +73,24 @@ class AccessPolicy:
             return origin_of(parts)
         raise ValueError("untrusted host")
 
+    async def gateway_peer(self, scope: Scope) -> bool:
+        client = scope.get("client")
+        if not self.local_gateway or client is None:
+            return False
+        try:
+            addresses = await asyncio.get_running_loop().getaddrinfo(self.local_gateway, None)
+            return any(address[4][0] == client[0] for address in addresses)
+        except OSError:
+            return False
+
     async def local_peer(self, scope: Scope) -> bool:
         client = scope.get("client")
         if client is None:
             return False
         try:
-            if ip_address(client[0]).is_loopback:
-                return True
-            if self.local_gateway:
-                addresses = await asyncio.get_running_loop().getaddrinfo(self.local_gateway, None)
-                return any(address[4][0] == client[0] for address in addresses)
-        except (ValueError, OSError):
+            return ip_address(client[0]).is_loopback or await self.gateway_peer(scope)
+        except ValueError:
             return False
-        return False
 
     def authenticated(self, header: str) -> bool:
         scheme, _, token = header.partition(" ")
@@ -80,8 +106,11 @@ class AccessPolicy:
             await self.app(scope, receive, send)
             return
         headers = Headers(scope=scope)
+        scheme = scope["scheme"]
+        if scheme == "http" and headers.getlist("x-forwarded-proto") == ["https"] and await self.gateway_peer(scope):
+            scheme = "https"
         try:
-            current_origin = self.request_origin(scope["scheme"], headers)
+            current_origin = self.request_origin(scheme, headers)
         except ValueError:
             await JSONResponse({"detail": "Недоверенный адрес приложения."}, status_code=400)(scope, receive, send)
             return
@@ -98,12 +127,16 @@ class AccessPolicy:
             )
             return
 
-        if self.credentials and scope["path"] != "/api/health" and not self.authenticated(headers.get("authorization", "")):
-            await JSONResponse(
-                {"detail": "Требуется вход."}, status_code=401,
-                headers={"WWW-Authenticate": 'Basic realm="KonturAI", charset="UTF-8"', "Cache-Control": "no-store"},
-            )(scope, receive, send)
-            return
+        if self.credentials and scope["path"] != "/api/health":
+            if scheme != "https":
+                await JSONResponse({"detail": "Вход доступен только через HTTPS."}, status_code=403)(scope, receive, send)
+                return
+            if not self.authenticated(headers.get("authorization", "")):
+                await JSONResponse(
+                    {"detail": "Требуется вход."}, status_code=401,
+                    headers={"WWW-Authenticate": 'Basic realm="KonturAI", charset="UTF-8"', "Cache-Control": "no-store"},
+                )(scope, receive, send)
+                return
 
         scope.setdefault("state", {})["export_origin"] = origin_of(self.public) if self.public else current_origin
         await self.app(scope, receive, send)

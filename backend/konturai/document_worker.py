@@ -2,16 +2,18 @@ import json
 import sys
 from dataclasses import asdict
 
-from .extraction import MAX_UPLOAD_BYTES, DocumentError, extract
 
 
 def main() -> None:
     if sys.platform == "linux":
         import resource
 
+        # Bound this parser and its OCR children before importing document libraries.
         memory = 768 * 1024 * 1024
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
         resource.setrlimit(resource.RLIMIT_CPU, (90, 95))
+
+    from .extraction import MAX_UPLOAD_BYTES, DocumentError, extract
 
     try:
         content = sys.stdin.buffer.read(MAX_UPLOAD_BYTES + 1)

@@ -35,6 +35,9 @@ export async function* streamRequest<T>(url: string, options: RequestInit): Asyn
       }
     }
     if (remaining.trim()) yield JSON.parse(remaining) as T
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new Error('Сервер прислал неполный или повреждённый ответ. Откройте диалог заново и проверьте историю.')
+    throw error
   } finally {
     await reader.cancel().catch(() => undefined)
     reader.releaseLock()

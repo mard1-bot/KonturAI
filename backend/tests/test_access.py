@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from konturai.access import AccessPolicy
 from konturai.extraction import DocumentError
 from konturai.main import create_app
+from konturai.rate_limits import REQUEST_LIMITS
 from konturai.uploads import UPLOAD_SCHEMA, UploadQueue
 
 
@@ -23,8 +24,10 @@ def test_local_api_checks_host_and_browser_origin(tmp_path):
 
 def test_network_mode_requires_auth_and_uses_configured_origin(tmp_path, monkeypatch):
     monkeypatch.setenv("KONTURAI_PUBLIC_ORIGIN", "https://konturai.example")
-    monkeypatch.setenv("KONTURAI_PASSWORD", "example test password")
-    with TestClient(create_app(tmp_path), base_url="http://konturai.example") as client:
+    secret = tmp_path / "password"
+    secret.write_text("example test password\n")
+    monkeypatch.setenv("KONTURAI_PASSWORD_FILE", str(secret))
+    with TestClient(create_app(tmp_path), base_url="https://konturai.example") as client:
         protected = client.get("/api/documents")
         assert protected.status_code == 401
         assert protected.headers["www-authenticate"].startswith("Basic ")
@@ -34,8 +37,14 @@ def test_network_mode_requires_auth_and_uses_configured_origin(tmp_path, monkeyp
         assert client.post("/api/conversations", auth=credentials, headers={"Origin": "https://konturai.example"}).status_code == 201
         assert client.post("/api/conversations", auth=credentials, headers={"Origin": "http://konturai.example"}).status_code == 403
         assert client.get("/api/documents", auth=credentials, headers={"Host": "outside.example"}).status_code == 400
+    with TestClient(create_app(tmp_path), base_url="http://konturai.example", client=("192.0.2.5", 50000)) as client:
+        assert client.get("/api/documents", headers={"X-Forwarded-Proto": "https"}).status_code == 403
+
+    monkeypatch.setenv("KONTURAI_LOCAL_GATEWAY", "127.0.0.2")
+    with TestClient(create_app(tmp_path), base_url="http://konturai.example", client=("127.0.0.2", 50000)) as client:
+        assert client.get("/api/documents", headers={"X-Forwarded-Proto": "https"}, auth=credentials).status_code == 200
     with pytest.raises(ValueError, match="HTTPS"):
-        AccessPolicy(create_app(tmp_path), public_origin="http://konturai.example", password="")
+        AccessPolicy(create_app(tmp_path), public_origin="http://localhost", password="example")
     with pytest.raises(ValueError, match="KONTURAI_PASSWORD"):
         AccessPolicy(create_app(tmp_path), public_origin="https://konturai.example", password="")
 
@@ -86,5 +95,69 @@ def test_document_worker_timeout_allows_next_document(monkeypatch):
                 await asyncio.wait_for(extract_limited(b"first", ".txt"), timeout=5)
         sections, skipped = await extract_limited(b"second", ".txt")
         assert ([section.text for section in sections], skipped) == (["second"], 0)
+
+    asyncio.run(run())
+
+
+def test_stale_password_environment_fails_closed(tmp_path, monkeypatch):
+    monkeypatch.setenv("KONTURAI_LEGACY_PASSWORD_CONFIGURED", "1")
+    with pytest.raises(ValueError, match="KONTURAI_PASSWORD_FILE"):
+        create_app(tmp_path)
+
+
+def test_write_rate_limit_returns_retry_delay(tmp_path, monkeypatch):
+    monkeypatch.setitem(REQUEST_LIMITS, "conversations", 1)
+    with TestClient(create_app(tmp_path), base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+        assert client.post("/api/conversations").status_code == 201
+        rejected = client.post("/api/conversations")
+        assert rejected.status_code == 429
+        assert int(rejected.headers["Retry-After"]) > 0
+        assert len(client.get("/api/conversations").json()) == 1
+
+
+def test_interface_blocks_unneeded_browser_features(tmp_path):
+    static = tmp_path / "web"
+    (static / "assets").mkdir(parents=True)
+    (static / "index.html").write_text("<main>КонтурAI</main>", encoding="utf-8")
+    with TestClient(create_app(tmp_path, static), base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+        response = client.get("/")
+        assert response.headers["permissions-policy"] == "camera=(), microphone=(), geolocation=()"
+        assert response.headers["x-frame-options"] == "DENY"
+
+
+def test_only_one_chat_request_runs_at_a_time():
+    import asyncio
+
+    from konturai.rate_limits import WorkspaceRateLimits
+
+    async def run():
+        started = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def endpoint(scope, receive, send):
+            started.set()
+            await finish.wait()
+
+        limit = WorkspaceRateLimits(endpoint)
+        scope = {"type": "http", "method": "POST", "path": "/api/conversations/example/messages"}
+        events = []
+
+        async def receive():
+            return {"type": "http.disconnect"}
+
+        async def send(event):
+            events.append(event)
+
+        first = asyncio.create_task(limit(scope, receive, send))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        try:
+            await limit(scope, receive, send)
+            assert events[0]["status"] == 429
+        finally:
+            finish.set()
+            await first
+        events.clear()
+        await limit(scope, receive, send)
+        assert not events
 
     asyncio.run(run())

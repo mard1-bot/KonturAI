@@ -10,8 +10,9 @@ from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .access import AccessPolicy
+from .access import AccessPolicy, read_password
 from .assistant import Ollama
+from .rate_limits import WorkspaceRateLimits
 from .workspace import WORKSPACE_SCHEMA, workspace_router
 from .extraction import DocumentError, MEDIA_TYPES
 from .uploads import UPLOAD_SCHEMA, UploadQueue, extract_limited, read_upload, save_document
@@ -66,10 +67,11 @@ def create_app(
         title="КонтурAI", lifespan=lifespan, docs_url=None, redoc_url=None,
         max_body_size=22 * 1024 * 1024, form_limits={"max_files": 1, "max_fields": 0},
     )
+    app.add_middleware(WorkspaceRateLimits)
     app.add_middleware(
         AccessPolicy,
         public_origin=os.getenv("KONTURAI_PUBLIC_ORIGIN", ""),
-        password=os.getenv("KONTURAI_PASSWORD", ""),
+        password=read_password(),
         local_gateway=os.getenv("KONTURAI_LOCAL_GATEWAY", ""),
     )
     app.include_router(workspace_router(connect, runtime if runtime is not None else Ollama()))
@@ -160,6 +162,8 @@ def create_app(
             return FileResponse(web_path / "index.html", headers={
                 "Content-Security-Policy": "default-src 'self'; object-src 'none'; frame-ancestors 'none'",
                 "Referrer-Policy": "no-referrer",
+                "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+                "X-Frame-Options": "DENY",
             })
 
     return app

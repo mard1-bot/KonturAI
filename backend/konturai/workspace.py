@@ -10,9 +10,13 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, StringConstraints
 
-from .assistant import UNCERTAIN, ModelError, Ollama, chunks, compose_prompt, find_sources
-
+from .assistant import UNCERTAIN, ModelError, Ollama, chunks, compose_prompt, find_sources, verified_sources
 from .exports import MEDIA_TYPES, ExportSource, PdfFontError, render_docx, render_pdf
+
+MAX_CONVERSATIONS = 500
+MAX_MEMORY_ENTRIES = 500
+MAX_MESSAGES_PER_CONVERSATION = 200
+MAX_MESSAGES = 10_000
 
 WORKSPACE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversations (
@@ -28,6 +32,7 @@ CREATE TABLE IF NOT EXISTS messages (
     text TEXT NOT NULL,
     sources TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation_id, id);
 CREATE TABLE IF NOT EXISTS memory (
     id TEXT PRIMARY KEY,
     text TEXT NOT NULL,
@@ -122,6 +127,9 @@ def workspace_router(connect: Callable[[], sqlite3.Connection], runtime: Ollama)
     def new_conversation():
         row = {"id": uuid4().hex, "title": "Новый диалог", "updated_at": now()}
         with closing(connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if connection.execute("SELECT count(*) FROM conversations").fetchone()[0] >= MAX_CONVERSATIONS:
+                raise HTTPException(status_code=409, detail="Лимит диалогов исчерпан. Удалите ненужные диалоги.")
             connection.execute("INSERT INTO conversations (id, title, updated_at) VALUES (:id, :title, :updated_at)", row)
         return row
 
@@ -175,6 +183,13 @@ def workspace_router(connect: Callable[[], sqlite3.Connection], runtime: Ollama)
     def send_question(conversation_id: str, question: Question):
         with closing(connect()) as connection:
             conversation = require_conversation(connection, conversation_id)
+            in_conversation = connection.execute(
+                "SELECT count(*) FROM messages WHERE conversation_id = ?", (conversation_id,),
+            ).fetchone()[0]
+            if in_conversation + 2 > MAX_MESSAGES_PER_CONVERSATION:
+                raise HTTPException(status_code=409, detail="Лимит сообщений в диалоге исчерпан. Начните новый диалог.")
+            if connection.execute("SELECT count(*) FROM messages").fetchone()[0] + 2 > MAX_MESSAGES:
+                raise HTTPException(status_code=409, detail="Лимит истории исчерпан. Удалите ненужные диалоги.")
             history = list(reversed(connection.execute(
                 "SELECT role, text FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 4",
                 (conversation_id,),
@@ -202,10 +217,10 @@ def workspace_router(connect: Callable[[], sqlite3.Connection], runtime: Ollama)
                         except StopIteration as result:
                             response = result.value
                             break
-                    citations = list(dict.fromkeys(response.citations))
-                    if response.answer.strip() and citations and all(1 <= c <= len(sources) for c in citations):
-                        answer = response.answer.strip()
-                        selected = [{**sources[c - 1], "text": sources[c - 1]["text"][:650]} for c in citations]
+                    if response.answer.strip():
+                        selected = verified_sources(response, sources)
+                        if selected:
+                            answer = response.answer.strip()
 
                 with closing(connect()) as connection, connection:
                     title = question.text[:72] if not conversation["revision"] else conversation["title"]
@@ -246,6 +261,9 @@ def workspace_router(connect: Callable[[], sqlite3.Connection], runtime: Ollama)
     def add_memory(entry: MemoryEntry):
         row = {"id": uuid4().hex, "text": entry.text, "updated_at": now()}
         with closing(connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if connection.execute("SELECT count(*) FROM memory").fetchone()[0] >= MAX_MEMORY_ENTRIES:
+                raise HTTPException(status_code=409, detail="Лимит памяти исчерпан. Удалите ненужные записи.")
             connection.execute("INSERT INTO memory (id, text, updated_at) VALUES (:id, :text, :updated_at)", row)
         return row
 

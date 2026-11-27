@@ -25,4 +25,4 @@ RUN groupadd --system konturai && useradd --system --gid konturai konturai \
     && install -d -m 700 -o konturai -g konturai /app/data
 USER konturai
 EXPOSE 8765
-CMD ["python", "-m", "uvicorn", "konturai.main:app", "--host", "0.0.0.0", "--port", "8765"]
+CMD ["python", "-m", "uvicorn", "konturai.main:app", "--host", "0.0.0.0", "--port", "8765", "--no-proxy-headers"]

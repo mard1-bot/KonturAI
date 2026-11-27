@@ -3,7 +3,7 @@ import sqlite3
 
 from fastapi.testclient import TestClient
 
-from konturai.assistant import UNCERTAIN, Answer, ModelError
+from konturai.assistant import UNCERTAIN, Answer, Citation, ModelError, compose_prompt
 from konturai.main import create_app
 
 
@@ -14,7 +14,7 @@ class ModelFixture:
     def __init__(self):
         self.batches = []
         self.prompts = []
-        self.citations = [1]
+        self.citations = [Citation(source=1, quote="Срок согласования заявки — два дня.")]
         self.unavailable = False
 
     def embedding_key(self):
@@ -86,13 +86,17 @@ def test_missing_evidence_invalid_citation_and_model_failure(tmp_path):
         client.post("/api/documents", files={
             "file": ("Регламент.txt", "Срок согласования заявки — два дня.".encode())
         }).raise_for_status()
-        runtime.citations = [99]
+        runtime.citations = [Citation(source=4, quote="Срок согласования заявки — два дня.")]
+        answer = ask(client, path, "Каков срок согласования заявки?")[-1]["messages"][1]
+        assert answer["text"] == UNCERTAIN
+        assert answer["sources"] == []
+        runtime.citations = [Citation(source=1, quote="Другая фраза, отсутствующая в исходном фрагменте.")]
         answer = ask(client, path, "Каков срок согласования заявки?")[-1]["messages"][1]
         assert answer["text"] == UNCERTAIN
         assert answer["sources"] == []
         runtime.unavailable = True
         assert ask(client, path, "Другой вопрос")[-1] == {"type": "error", "text": "Модель недоступна."}
-        assert len(client.get(path).json()) == 4
+        assert len(client.get(path).json()) == 6
 
 
 def test_export_saved_answer_as_docx_and_pdf(tmp_path, monkeypatch):
@@ -102,8 +106,10 @@ def test_export_saved_answer_as_docx_and_pdf(tmp_path, monkeypatch):
     from pypdf import PdfReader
 
     monkeypatch.setenv("KONTURAI_PUBLIC_ORIGIN", "https://konturai.example")
-    monkeypatch.setenv("KONTURAI_PASSWORD", "test export password")
-    with TestClient(create_app(tmp_path, runtime=ModelFixture()), base_url="http://localhost") as client:
+    secret = tmp_path / "password"
+    secret.write_text("test export password\n")
+    monkeypatch.setenv("KONTURAI_PASSWORD_FILE", str(secret))
+    with TestClient(create_app(tmp_path, runtime=ModelFixture()), base_url="https://konturai.example") as client:
         client.auth = ("konturai", "test export password")
         name = "Заявка & согласование.txt"
         excerpt = "Срок согласования заявки — два дня."
@@ -140,3 +146,38 @@ def test_export_saved_answer_as_docx_and_pdf(tmp_path, monkeypatch):
         deleted = PdfReader(BytesIO(client.get(f"{export_path}/pdf").content))
         assert excerpt in deleted.pages[0].extract_text()
         assert "/Annots" not in deleted.pages[0]
+
+
+def test_document_markup_is_transmitted_as_text():
+    from xml.etree import ElementTree
+
+    text = 'Подпись <формат> & дата'
+    prompt = json.loads(compose_prompt("Вопрос?", [], [], [{"text": text}]))
+    raw, = prompt["текущие источники"]
+    document = ElementTree.fromstring(raw)
+    assert document.attrib == {"source": "1"}
+    assert document.text == text
+    assert len(document) == 0
+
+
+def test_chat_and_memory_storage_quotas(tmp_path, monkeypatch):
+    monkeypatch.setattr("konturai.workspace.MAX_CONVERSATIONS", 2)
+    monkeypatch.setattr("konturai.workspace.MAX_MEMORY_ENTRIES", 1)
+    monkeypatch.setattr("konturai.workspace.MAX_MESSAGES_PER_CONVERSATION", 2)
+    monkeypatch.setattr("konturai.workspace.MAX_MESSAGES", 2)
+    with TestClient(create_app(tmp_path), base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+        first = client.post("/api/conversations").json()["id"]
+        second = client.post("/api/conversations").json()["id"]
+        assert client.post("/api/conversations").status_code == 409
+        entries = client.post("/api/memory", json={"text": "Справка"})
+        assert entries.status_code == 201
+        assert client.post("/api/memory", json={"text": "Дополнение"}).status_code == 409
+
+        def send(conversation_id):
+            return client.post(f"/api/conversations/{conversation_id}/messages", json={"text": "Вопрос?"})
+
+        assert send(first).status_code == 200
+        assert send(first).status_code == 409
+        assert send(second).status_code == 409
+        assert client.delete(f"/api/conversations/{first}").status_code == 204
+        assert send(second).status_code == 200

@@ -1,7 +1,6 @@
 import os
 import subprocess
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 
 class OcrError(RuntimeError):
@@ -29,11 +28,11 @@ def recognize_image(content: bytes) -> str:
 
 def recognize_pages(content: bytes, pages: list[int]) -> dict[int, str]:
     with TemporaryDirectory(prefix="konturai-ocr-") as directory:
-        source = Path(directory) / "scan.pdf"
-        source.write_bytes(content)
+        with NamedTemporaryFile(dir=directory, suffix=".pdf", delete=False) as source:
+            source.write(content)
         return {
             page: recognize_image(run_tool(
-                ["pdftoppm", "-f", str(page), "-l", str(page), "-scale-to", "2400", "-png", "-singlefile", str(source)]
+                ["pdftoppm", "-f", str(page), "-l", str(page), "-scale-to", "2400", "-png", "-singlefile", source.name]
             ))
             for page in pages
         }

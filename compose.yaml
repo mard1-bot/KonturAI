@@ -18,6 +18,7 @@ services:
       - "127.0.0.1:${KONTURAI_PORT:-8765}:8080"
     volumes:
       - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./deploy/proxy.conf:/etc/nginx/konturai-proxy.conf:ro
     networks: [ingress, offline]
     depends_on:
       app:
@@ -30,12 +31,13 @@ services:
 
   app:
     image: konturai-app:local
+    mem_limit: 2g
     build: .
     environment:
       <<: *offline-proxy
       KONTURAI_LOCAL_GATEWAY: gateway
       KONTURAI_PUBLIC_ORIGIN: ${KONTURAI_PUBLIC_ORIGIN:-}
-      KONTURAI_PASSWORD: ${KONTURAI_PASSWORD:-}
+      KONTURAI_LEGACY_PASSWORD_CONFIGURED: "${KONTURAI_PASSWORD:+1}"
       KONTURAI_OLLAMA_URL: http://ollama:11434
       KONTURAI_CHAT_MODEL: ${KONTURAI_CHAT_MODEL:-qwen3:4b-q4_K_M}
       KONTURAI_EMBED_MODEL: ${KONTURAI_EMBED_MODEL:-bge-m3:latest}
