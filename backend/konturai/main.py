@@ -2,9 +2,7 @@ import asyncio
 import json
 import os
 import sqlite3
-from concurrent.futures import ProcessPoolExecutor
 from contextlib import asynccontextmanager, closing, suppress
-from multiprocessing import get_context
 from pathlib import Path
 from urllib.parse import quote
 
@@ -12,10 +10,11 @@ from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from .access import AccessPolicy
 from .assistant import Ollama
 from .workspace import WORKSPACE_SCHEMA, workspace_router
-from .extraction import DocumentError, MEDIA_TYPES, extract
-from .uploads import UPLOAD_SCHEMA, UploadQueue, read_upload, save_document
+from .extraction import DocumentError, MEDIA_TYPES
+from .uploads import UPLOAD_SCHEMA, UploadQueue, extract_limited, read_upload, save_document
 
 ROOT = Path(__file__).resolve().parents[2]
 SUMMARY_FIELDS = "id, name, kind, size_bytes, created_at, skipped_pages"
@@ -55,17 +54,24 @@ def create_app(
         with closing(connect()) as connection, connection:
             connection.executescript(SCHEMA + WORKSPACE_SCHEMA + UPLOAD_SCHEMA)
             uploads.recover(connection)
-        pool = ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn"))
-        worker = asyncio.create_task(uploads.run(pool))
+        worker = asyncio.create_task(uploads.run())
         try:
             yield
         finally:
             worker.cancel()
             with suppress(asyncio.CancelledError):
                 await worker
-            pool.shutdown(wait=False, cancel_futures=True)
 
-    app = FastAPI(title="КонтурAI", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app = FastAPI(
+        title="КонтурAI", lifespan=lifespan, docs_url=None, redoc_url=None,
+        max_body_size=22 * 1024 * 1024, form_limits={"max_files": 1, "max_fields": 0},
+    )
+    app.add_middleware(
+        AccessPolicy,
+        public_origin=os.getenv("KONTURAI_PUBLIC_ORIGIN", ""),
+        password=os.getenv("KONTURAI_PASSWORD", ""),
+        local_gateway=os.getenv("KONTURAI_LOCAL_GATEWAY", ""),
+    )
     app.include_router(workspace_router(connect, runtime if runtime is not None else Ollama()))
 
     @app.get("/api/health")
@@ -95,15 +101,21 @@ def create_app(
         return status
 
     @app.post("/api/documents", status_code=201)
-    def upload_document(file: UploadFile):
+    async def upload_document(file: UploadFile):
         try:
-            name, extension, content = read_upload(file)
-            extracted = extract(content, extension)
+            if uploads.processing.locked():
+                raise DocumentError("Обработчик занят. Повторите попытку или используйте очередь загрузок.", status=429)
+            async with uploads.processing:
+                name, extension, content = await asyncio.to_thread(read_upload, file)
+                extracted = await extract_limited(content, extension)
         except DocumentError as error:
             raise HTTPException(status_code=error.status, detail=str(error)) from error
 
-        with closing(connect()) as connection, connection:
-            return save_document(connection, name, extension, content, extracted)
+        def store():
+            with closing(connect()) as connection, connection:
+                return save_document(connection, name, extension, content, extracted)
+
+        return await asyncio.to_thread(store)
 
     @app.get("/api/documents/{document_id}")
     def read_document(document_id: str):

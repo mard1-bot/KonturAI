@@ -1,0 +1,109 @@
+import asyncio
+import base64
+import binascii
+import hmac
+from ipaddress import ip_address
+from urllib.parse import SplitResult, urlsplit
+
+from starlette.datastructures import Headers
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def parse_origin(value: str) -> SplitResult:
+    parts = urlsplit(value)
+    if (
+        parts.scheme not in {"http", "https"} or not parts.hostname
+        or parts.username is not None or parts.path or parts.query or parts.fragment
+        or any(not (c.isascii() and (c.isalnum() or c in ".-:[]")) for c in parts.netloc)
+        or parts.port == 0 or parts.netloc.endswith(":")
+    ):
+        raise ValueError("invalid HTTP origin")
+    return parts
+
+
+def origin_of(parts: SplitResult) -> str:
+    authority = parts.netloc.lower()
+    default_port = "443" if parts.scheme == "https" else "80"
+    authority = authority.removesuffix(f":{default_port}") if parts.port == int(default_port) else authority
+    return f"{parts.scheme}://{authority}"
+
+
+class AccessPolicy:
+    def __init__(self, app: ASGIApp, *, public_origin: str, password: str, local_gateway: str = ""):
+        self.app = app
+        self.local_gateway = local_gateway
+        self.public = parse_origin(public_origin) if public_origin else None
+        if self.public and self.public.hostname not in LOCAL_HOSTS and (self.public.scheme != "https" or not password):
+            raise ValueError("KONTURAI_PUBLIC_ORIGIN для сетевого доступа требует HTTPS и KONTURAI_PASSWORD.")
+        self.credentials = f"konturai:{password}".encode() if password else None
+
+    def request_origin(self, scheme: str, headers: Headers) -> str:
+        authorities = headers.getlist("host")
+        if len(authorities) != 1:
+            raise ValueError("invalid host")
+        parts = parse_origin(f"{scheme}://{authorities[0]}")
+        if self.public and origin_of(parts._replace(scheme=self.public.scheme)) == origin_of(self.public):
+            return origin_of(self.public)
+        if parts.hostname in LOCAL_HOSTS:
+            return origin_of(parts)
+        raise ValueError("untrusted host")
+
+    async def local_peer(self, scope: Scope) -> bool:
+        client = scope.get("client")
+        if client is None:
+            return False
+        try:
+            if ip_address(client[0]).is_loopback:
+                return True
+            if self.local_gateway:
+                addresses = await asyncio.get_running_loop().getaddrinfo(self.local_gateway, None)
+                return any(address[4][0] == client[0] for address in addresses)
+        except (ValueError, OSError):
+            return False
+        return False
+
+    def authenticated(self, header: str) -> bool:
+        scheme, _, token = header.partition(" ")
+        if self.credentials is None or scheme.lower() != "basic":
+            return False
+        try:
+            return hmac.compare_digest(base64.b64decode(token, validate=True), self.credentials)
+        except (ValueError, binascii.Error):
+            return False
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        try:
+            current_origin = self.request_origin(scope["scheme"], headers)
+        except ValueError:
+            await JSONResponse({"detail": "Недоверенный адрес приложения."}, status_code=400)(scope, receive, send)
+            return
+
+        if scope["method"] not in SAFE_METHODS:
+            origins = headers.getlist("origin")
+            if (origins and origins != [current_origin]) or headers.get("sec-fetch-site") == "cross-site":
+                await JSONResponse({"detail": "Запрос с другого сайта отклонён."}, status_code=403)(scope, receive, send)
+                return
+
+        if self.credentials is None and not await self.local_peer(scope):
+            await JSONResponse({"detail": "Локальный режим доступен только на этом компьютере."}, status_code=403)(
+                scope, receive, send,
+            )
+            return
+
+        if self.credentials and scope["path"] != "/api/health" and not self.authenticated(headers.get("authorization", "")):
+            await JSONResponse(
+                {"detail": "Требуется вход."}, status_code=401,
+                headers={"WWW-Authenticate": 'Basic realm="KonturAI", charset="UTF-8"', "Cache-Control": "no-store"},
+            )(scope, receive, send)
+            return
+
+        scope.setdefault("state", {})["export_origin"] = origin_of(self.public) if self.public else current_origin
+        await self.app(scope, receive, send)

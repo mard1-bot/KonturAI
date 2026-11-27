@@ -41,7 +41,7 @@ def ask(client, path, text):
 def test_grounded_chat_caches_embeddings_and_persists_messages(tmp_path):
     runtime = ModelFixture()
     question = "Каков срок согласования заявки?"
-    with TestClient(create_app(tmp_path, runtime=runtime)) as client:
+    with TestClient(create_app(tmp_path, runtime=runtime), base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
         document = client.post("/api/documents", files={
             "file": ("Регламент.txt", "Срок согласования заявки — два дня.".encode())
         }).json()
@@ -59,7 +59,7 @@ def test_grounded_chat_caches_embeddings_and_persists_messages(tmp_path):
         }]
         assert runtime.prompts[0]["память"] == ["Ответы без вступления"]
 
-    with TestClient(create_app(tmp_path, runtime=runtime)) as client:
+    with TestClient(create_app(tmp_path, runtime=runtime), base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
         assert client.get(path).json()[1] == answer
         assert client.get("/api/conversations").json()[0]["title"] == question
         ask(client, path, "Уточни срок.")
@@ -78,7 +78,7 @@ def test_grounded_chat_caches_embeddings_and_persists_messages(tmp_path):
 
 def test_missing_evidence_invalid_citation_and_model_failure(tmp_path):
     runtime = ModelFixture()
-    with TestClient(create_app(tmp_path, runtime=runtime)) as client:
+    with TestClient(create_app(tmp_path, runtime=runtime), base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
         conversation = client.post("/api/conversations").json()
         path = f"/api/conversations/{conversation['id']}"
         assert ask(client, path, "Кто подписывает заявку?")[-1]["messages"][1]["text"] == UNCERTAIN
@@ -95,13 +95,16 @@ def test_missing_evidence_invalid_citation_and_model_failure(tmp_path):
         assert len(client.get(path).json()) == 4
 
 
-def test_export_saved_answer_as_docx_and_pdf(tmp_path):
+def test_export_saved_answer_as_docx_and_pdf(tmp_path, monkeypatch):
     from io import BytesIO
 
     from docx import Document
     from pypdf import PdfReader
 
-    with TestClient(create_app(tmp_path, runtime=ModelFixture())) as client:
+    monkeypatch.setenv("KONTURAI_PUBLIC_ORIGIN", "https://konturai.example")
+    monkeypatch.setenv("KONTURAI_PASSWORD", "test export password")
+    with TestClient(create_app(tmp_path, runtime=ModelFixture()), base_url="http://localhost") as client:
+        client.auth = ("konturai", "test export password")
         name = "Заявка & согласование.txt"
         excerpt = "Срок согласования заявки — два дня."
         original = client.post("/api/documents", files={"file": (name, excerpt.encode())}).json()
@@ -109,7 +112,7 @@ def test_export_saved_answer_as_docx_and_pdf(tmp_path):
         path = f"/api/conversations/{conversation['id']}"
         question, answer = ask(client, path, "Каков срок согласования заявки?")[-1]["messages"]
         export_path = f"{path}/messages/{answer['id']}/export"
-        source_url = f"http://testserver/api/documents/{original['id']}/download"
+        source_url = f"https://konturai.example/api/documents/{original['id']}/download"
 
         response = client.get(f"{export_path}/docx")
         assert response.status_code == 200

@@ -11,13 +11,13 @@ from konturai.main import create_app
 
 @pytest.fixture
 def client(tmp_path):
-    with TestClient(create_app(tmp_path, tmp_path / "no-web")) as session:
+    with TestClient(create_app(tmp_path, tmp_path / "no-web"), base_url="http://localhost", client=("127.0.0.1", 50000)) as session:
         yield session
 
 
 def test_document_lifecycle_survives_restart(tmp_path):
     original = "Первый абзац.\n\nВторой абзац.".encode()
-    with TestClient(create_app(tmp_path)) as client:
+    with TestClient(create_app(tmp_path), base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
         assert client.get("/api/health").json() == {"status": "ok"}
         response = client.post("/api/documents", files={"file": ("Регламент.txt", original)})
         assert response.status_code == 201
@@ -25,7 +25,7 @@ def test_document_lifecycle_survives_restart(tmp_path):
         assert document["name"] == "Регламент.txt"
         assert document["sections"] == [{"label": "Текст документа", "text": original.decode()}]
 
-    with TestClient(create_app(tmp_path)) as client:
+    with TestClient(create_app(tmp_path), base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
         path = f"/api/documents/{document['id']}"
         [summary] = client.get("/api/documents").json()
         assert summary["id"] == document["id"]
@@ -126,7 +126,7 @@ def test_upload_worker_recovers_queued_job_and_reports_errors(tmp_path):
     import sqlite3
     import time
 
-    with TestClient(create_app(tmp_path)):
+    with TestClient(create_app(tmp_path), base_url="http://localhost", client=("127.0.0.1", 50000)):
         pass
     with sqlite3.connect(tmp_path / "konturai.sqlite3") as connection:
         connection.execute(
@@ -146,7 +146,7 @@ def test_upload_worker_recovers_queued_job_and_reports_errors(tmp_path):
             time.sleep(0.1)
         pytest.fail("Upload worker did not finish")
 
-    with TestClient(create_app(tmp_path)) as client:
+    with TestClient(create_app(tmp_path), base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
         recovered = wait_for_job(client, "interrupted")
         assert recovered["status"] == "completed", recovered
         assert client.get(f"/api/documents/{recovered['document_id']}").json()["sections"][0]["text"] == "Текст после перезапуска"

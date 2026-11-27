@@ -150,7 +150,8 @@ def workspace_router(connect: Callable[[], sqlite3.Connection], runtime: Ollama)
             for source in json.loads(message["sources"]):
                 document_id = source["document_id"]
                 available = connection.execute("SELECT 1 FROM documents WHERE id = ?", (document_id,)).fetchone()
-                url = str(request.url_for("download_document", document_id=document_id)) if available else None
+                download_path = request.app.url_path_for("download_document", document_id=document_id)
+                url = f"{request.state.export_origin}{download_path}" if available else None
                 sources.append(ExportSource(source["name"], source["label"], source["text"], url))
 
         try:

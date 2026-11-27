@@ -1,16 +1,24 @@
 import asyncio
 import json
+import os
+import signal
 import sqlite3
+import sys
 from collections.abc import Callable
-from concurrent.futures import ProcessPoolExecutor
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import asdict
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi import UploadFile
 
-from .extraction import DocumentError, MAX_UPLOAD_BYTES, document_name, extract
+from .extraction import DocumentError, MAX_UPLOAD_BYTES, TextSection, document_name
+
+MAX_PENDING_UPLOADS = 8
+MAX_PENDING_BYTES = 64 * 1024 * 1024
+EXTRACTION_TIMEOUT = 180
+WORKER_DIR = Path(__file__).resolve().parents[1]
 
 UPLOAD_SCHEMA = """
 CREATE TABLE IF NOT EXISTS uploads (
@@ -23,6 +31,7 @@ CREATE TABLE IF NOT EXISTS uploads (
     document_id TEXT REFERENCES documents(id) ON DELETE SET NULL,
     error TEXT
 );
+CREATE INDEX IF NOT EXISTS uploads_by_status ON uploads (status, created_at, id);
 """
 
 
@@ -32,6 +41,41 @@ def read_upload(file: UploadFile) -> tuple[str, str, bytes]:
     if len(content) > MAX_UPLOAD_BYTES:
         raise DocumentError("Размер файла не должен превышать 20 МБ.", status=413)
     return name, extension, content
+
+
+async def extract_limited(content: bytes, extension: str) -> tuple[list[TextSection], int]:
+    grouped = os.name == "posix"
+    worker_env = {
+        key: os.environ[key]
+        for key in ("PATH", "SYSTEMROOT", "WINDIR", "TMP", "TEMP", "TMPDIR", "LANG",
+                    "LC_ALL", "TESSDATA_PREFIX", "KONTURAI_OCR_LANGUAGES")
+        if key in os.environ
+    }
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "konturai.document_worker", extension,
+        cwd=WORKER_DIR, env=worker_env, start_new_session=grouped,
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        async with asyncio.timeout(EXTRACTION_TIMEOUT):
+            output, _ = await process.communicate(content)
+    except (TimeoutError, asyncio.CancelledError) as error:
+        with suppress(ProcessLookupError):
+            if grouped:
+                os.killpg(process.pid, signal.SIGKILL)
+            elif process.returncode is None:
+                process.kill()
+        await process.communicate()
+        if isinstance(error, TimeoutError):
+            raise DocumentError("Документ превысил лимит времени обработки.") from error
+        raise
+
+    if process.returncode != 0:
+        raise DocumentError("Не удалось обработать документ в пределах установленных лимитов.")
+    result = json.loads(output)
+    if "error" in result:
+        raise DocumentError(result["error"], result["status"])
+    return [TextSection(**section) for section in result["sections"]], result["skipped"]
 
 
 def save_document(connection: sqlite3.Connection, name: str, extension: str, content: bytes, extracted) -> dict:
@@ -57,10 +101,18 @@ def save_document(connection: sqlite3.Connection, name: str, extension: str, con
 class UploadQueue:
     def __init__(self, connect: Callable[[], sqlite3.Connection]):
         self.connect = connect
+        self.processing = asyncio.Semaphore(1)
 
     def enqueue(self, name: str, extension: str, content: bytes) -> dict:
         queued = {"id": uuid4().hex, "status": "queued"}
         with closing(self.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            count, size = connection.execute(
+                """SELECT count(*), coalesce(sum(length(original)), 0) FROM uploads
+                WHERE status IN ('queued', 'processing')"""
+            ).fetchone()
+            if count >= MAX_PENDING_UPLOADS or size + len(content) > MAX_PENDING_BYTES:
+                raise DocumentError("Очередь загрузок заполнена. Повторите попытку позже.", status=429)
             connection.execute(
                 """INSERT INTO uploads (id, name, extension, created_at, status, original)
                 VALUES (?, ?, ?, ?, 'queued', ?)""",
@@ -101,8 +153,7 @@ class UploadQueue:
                 "UPDATE uploads SET status = 'failed', original = NULL, error = ? WHERE id = ?", (error, job_id),
             )
 
-    async def run(self, pool: ProcessPoolExecutor) -> None:
-        loop = asyncio.get_running_loop()
+    async def run(self) -> None:
         while True:
             job = await asyncio.to_thread(self.claim)
             if job is None:
@@ -110,7 +161,8 @@ class UploadQueue:
                 continue
 
             try:
-                extracted = await loop.run_in_executor(pool, extract, job["original"], job["extension"])
+                async with self.processing:
+                    extracted = await extract_limited(job["original"], job["extension"])
                 await asyncio.to_thread(self.complete, job, extracted)
             except DocumentError as error:
                 await asyncio.to_thread(self.fail, job["id"], str(error))
