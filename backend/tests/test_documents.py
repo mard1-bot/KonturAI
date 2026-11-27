@@ -91,3 +91,71 @@ def test_pdf_keeps_page_numbers_and_reports_unreadable_pages(client):
 def test_failed_upload_does_not_create_document(client, name, data, status):
     assert client.post("/api/documents", files={"file": (name, data)}).status_code == status
     assert client.get("/api/documents").json() == []
+
+
+@pytest.mark.parametrize("format_name", ["PNG", "JPEG", "PDF"])
+def test_real_russian_ocr(client, format_name):
+    import shutil
+    import subprocess
+
+    from PIL import Image, ImageDraw, ImageFont
+
+    if not shutil.which("tesseract") or not shutil.which("pdftoppm"):
+        pytest.skip("OCR tools unavailable")
+    languages = subprocess.check_output(["tesseract", "--list-langs"], text=True).splitlines()
+    if "rus" not in languages or "eng" not in languages:
+        pytest.skip("Tesseract rus+eng not installed")
+    try:
+        font = ImageFont.truetype("DejaVuSans.ttf", 68)
+    except OSError:
+        pytest.skip("DejaVu Sans unavailable for a generated scan")
+    image = Image.new("RGB", (1200, 420), "white")
+    ImageDraw.Draw(image).text((80, 160), "Согласование 24 дня", font=font, fill="black")
+    content = BytesIO()
+    image.save(content, format=format_name)
+    response = client.post("/api/documents", files={
+        "file": (f"Скан.{format_name.lower()}", content.getvalue()),
+    })
+    assert response.status_code == 201, response.text
+    document = response.json()
+    assert "Согласование 24 дня" in document["sections"][0]["text"]
+    assert document["sections"][0]["label"] == ("Страница 1" if format_name == "PDF" else "Изображение")
+
+
+def test_upload_worker_recovers_queued_job_and_reports_errors(tmp_path):
+    import sqlite3
+    import time
+
+    with TestClient(create_app(tmp_path)):
+        pass
+    with sqlite3.connect(tmp_path / "konturai.sqlite3") as connection:
+        connection.execute(
+            """INSERT INTO uploads (id, name, extension, created_at, status, original)
+            VALUES ('interrupted', 'Скан.txt', '.txt', '2000-01-01', 'processing', ?)""",
+            ("Текст после перезапуска".encode(),),
+        )
+
+    def wait_for_job(client, job_id):
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            response = client.get(f"/api/uploads/{job_id}")
+            response.raise_for_status()
+            job = response.json()
+            if job["status"] in {"completed", "failed"}:
+                return job
+            time.sleep(0.1)
+        pytest.fail("Upload worker did not finish")
+
+    with TestClient(create_app(tmp_path)) as client:
+        recovered = wait_for_job(client, "interrupted")
+        assert recovered["status"] == "completed", recovered
+        assert client.get(f"/api/documents/{recovered['document_id']}").json()["sections"][0]["text"] == "Текст после перезапуска"
+
+        pending = client.post("/api/uploads", files={"file": ("bad.txt", b"\xff")})
+        assert pending.status_code == 202
+        failed = wait_for_job(client, pending.json()["id"])
+        assert failed["status"] == "failed"
+        assert "UTF-8" in failed["error"]
+        assert len(client.get("/api/documents").json()) == 1
+    with sqlite3.connect(tmp_path / "konturai.sqlite3") as connection:
+        assert connection.execute("SELECT COUNT(*) FROM uploads WHERE original IS NOT NULL").fetchone() == (0,)

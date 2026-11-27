@@ -1,0 +1,95 @@
+import json
+import sqlite3
+
+from fastapi.testclient import TestClient
+
+from konturai.assistant import UNCERTAIN, Answer, ModelError
+from konturai.main import create_app
+
+
+class ModelFixture:
+    embedding_model = "fixture"
+    min_score = 0.45
+
+    def __init__(self):
+        self.batches = []
+        self.prompts = []
+        self.citations = [1]
+        self.unavailable = False
+
+    def embedding_key(self):
+        return self.embedding_model
+
+    def embed(self, texts):
+        if self.unavailable:
+            raise ModelError("Модель недоступна.")
+        self.batches.append(texts)
+        return [[1.0, 0.0] if "заявк" in text.casefold() else [0.0, 1.0] for text in texts]
+
+    def generate(self, prompt):
+        self.prompts.append(json.loads(prompt))
+        yield "Формируем ответ по источникам…"
+        return Answer(answer="Заявку согласуют за два дня.", citations=self.citations)
+
+
+def ask(client, path, text):
+    result = client.post(f"{path}/messages", json={"text": text})
+    assert result.status_code == 200
+    return [json.loads(line) for line in result.iter_lines()]
+
+
+def test_grounded_chat_caches_embeddings_and_persists_messages(tmp_path):
+    runtime = ModelFixture()
+    question = "Каков срок согласования заявки?"
+    with TestClient(create_app(tmp_path, runtime=runtime)) as client:
+        document = client.post("/api/documents", files={
+            "file": ("Регламент.txt", "Срок согласования заявки — два дня.".encode())
+        }).json()
+        memory = client.post("/api/memory", json={"text": "Краткие ответы"}).json()
+        client.put(f"/api/memory/{memory['id']}", json={"text": "Ответы без вступления"}).raise_for_status()
+        conversation = client.post("/api/conversations").json()
+        path = f"/api/conversations/{conversation['id']}"
+        events = ask(client, path, question)
+        assert [item["type"] for item in events] == ["progress", "progress", "result"]
+        answer = events[-1]["messages"][1]
+        assert answer["text"] == "Заявку согласуют за два дня."
+        assert answer["sources"] == [{
+            "document_id": document["id"], "name": "Регламент.txt",
+            "label": "Текст документа", "text": "Срок согласования заявки — два дня.",
+        }]
+        assert runtime.prompts[0]["память"] == ["Ответы без вступления"]
+
+    with TestClient(create_app(tmp_path, runtime=runtime)) as client:
+        assert client.get(path).json()[1] == answer
+        assert client.get("/api/conversations").json()[0]["title"] == question
+        ask(client, path, "Уточни срок.")
+        assert len(runtime.batches) == 3
+        assert question in runtime.batches[-1][0]
+        assert runtime.prompts[-1]["история"][0]["text"] == question
+        assert client.delete(f"/api/documents/{document['id']}").status_code == 204
+        assert client.delete(f"/api/memory/{memory['id']}").status_code == 204
+        assert client.get("/api/memory").json() == []
+        assert client.delete(path).status_code == 204
+        assert client.get(path).status_code == 404
+    with sqlite3.connect(tmp_path / "konturai.sqlite3") as connection:
+        assert connection.execute("SELECT COUNT(*) FROM document_embeddings").fetchone() == (0,)
+        assert connection.execute("SELECT COUNT(*) FROM messages").fetchone() == (0,)
+
+
+def test_missing_evidence_invalid_citation_and_model_failure(tmp_path):
+    runtime = ModelFixture()
+    with TestClient(create_app(tmp_path, runtime=runtime)) as client:
+        conversation = client.post("/api/conversations").json()
+        path = f"/api/conversations/{conversation['id']}"
+        assert ask(client, path, "Кто подписывает заявку?")[-1]["messages"][1]["text"] == UNCERTAIN
+        assert not runtime.batches
+        client.post("/api/documents", files={
+            "file": ("Регламент.txt", "Срок согласования заявки — два дня.".encode())
+        }).raise_for_status()
+        runtime.citations = [99]
+        answer = ask(client, path, "Каков срок согласования заявки?")[-1]["messages"][1]
+        assert answer["text"] == UNCERTAIN
+        assert answer["sources"] == []
+        runtime.unavailable = True
+        assert ask(client, path, "Другой вопрос")[-1] == {"type": "error", "text": "Модель недоступна."}
+        assert len(client.get(path).json()) == 4

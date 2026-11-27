@@ -3,6 +3,10 @@ name = "konturai"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
+    "faiss-cpu>=1.10,<2",
+    "httpx2>=2,<3",
+    "numpy>=2,<3",
+    "pillow>=11,<13",
     "fastapi>=0.115,<1",
     "pypdf>=6,<7",
     "python-docx>=1.2,<2",
@@ -11,4 +15,4 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["httpx2>=2,<3", "pytest>=8,<10"]
+dev = ["pytest>=8,<10"]

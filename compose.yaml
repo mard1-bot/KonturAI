@@ -1,0 +1,101 @@
+x-ollama-image: &ollama-image ollama/ollama:0.13.5@sha256:2c9595c555fd70a28363489ac03bd5bf9e7c5bdf2890373c3a830ffd7252ce6d
+
+x-offline-proxy: &offline-proxy
+  HTTP_PROXY: ""
+  HTTPS_PROXY: ""
+  ALL_PROXY: ""
+  http_proxy: ""
+  https_proxy: ""
+  all_proxy: ""
+  NO_PROXY: localhost,127.0.0.1,ollama
+  no_proxy: localhost,127.0.0.1,ollama
+
+services:
+  gateway:
+    image: nginx:1.28-alpine
+    environment: *offline-proxy
+    ports:
+      - "127.0.0.1:${KONTURAI_PORT:-8765}:8080"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks: [ingress, offline]
+    depends_on:
+      app:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
+      interval: 5s
+      timeout: 4s
+      retries: 6
+
+  app:
+    image: konturai-app:local
+    build: .
+    environment:
+      <<: *offline-proxy
+      KONTURAI_OLLAMA_URL: http://ollama:11434
+      KONTURAI_CHAT_MODEL: ${KONTURAI_CHAT_MODEL:-qwen3:4b-q4_K_M}
+      KONTURAI_EMBED_MODEL: ${KONTURAI_EMBED_MODEL:-bge-m3:latest}
+      KONTURAI_MIN_SCORE: ${KONTURAI_MIN_SCORE:-0.45}
+    volumes:
+      - data:/app/data
+    networks: [offline]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8765/api/health', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  ollama:
+    image: *ollama-image
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+      <<: *offline-proxy
+      OLLAMA_NUM_PARALLEL: "1"
+    volumes:
+      - models:/root/.ollama
+    networks: [offline]
+    healthcheck:
+      test: ["CMD-SHELL", "OLLAMA_HOST=127.0.0.1:11434 ollama list"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  models:
+    image: *ollama-image
+    profiles: [setup]
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_HOST: 127.0.0.1:11434
+      NO_PROXY: 127.0.0.1,localhost
+      no_proxy: 127.0.0.1,localhost
+      KONTURAI_CHAT_MODEL: ${KONTURAI_CHAT_MODEL:-qwen3:4b-q4_K_M}
+      KONTURAI_EMBED_MODEL: ${KONTURAI_EMBED_MODEL:-bge-m3:latest}
+    volumes:
+      - models:/root/.ollama
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        ollama serve &
+        server_pid=$$!
+        trap 'kill "$$server_pid" 2>/dev/null || true' EXIT
+        tries=0
+        until ollama list >/dev/null 2>&1; do
+          tries=$$((tries + 1))
+          [ "$$tries" -lt 30 ] || exit 1
+          sleep 1
+        done
+        ollama pull "$$KONTURAI_EMBED_MODEL"
+        ollama pull "$$KONTURAI_CHAT_MODEL"
+
+volumes:
+  data:
+  models:
+
+networks:
+  ingress:
+  offline:
+    internal: true
