@@ -169,8 +169,14 @@ def workspace_router(connect: Callable[[], sqlite3.Connection], runtime: Ollama)
             raise HTTPException(status_code=404, detail="Доступны форматы DOCX и PDF.")
         with closing(connect()) as connection:
             message = connection.execute(
-                """SELECT text, sources FROM messages
-                WHERE conversation_id = ? AND id = ? AND role = 'assistant'""",
+                """SELECT answer.text, answer.sources, (
+                    SELECT question.text FROM messages AS question
+                    WHERE question.conversation_id = answer.conversation_id
+                    AND question.id < answer.id AND question.role = 'user'
+                    ORDER BY question.id DESC LIMIT 1
+                ) AS question
+                FROM messages AS answer
+                WHERE answer.conversation_id = ? AND answer.id = ? AND answer.role = 'assistant'""",
                 (conversation_id, message_id),
             ).fetchone()
             if message is None:
@@ -185,7 +191,7 @@ def workspace_router(connect: Callable[[], sqlite3.Connection], runtime: Ollama)
 
         try:
             render = render_docx if file_format == "docx" else render_pdf
-            content = render(message["text"], sources)
+            content = render(message["text"], sources, question=message["question"])
         except PdfFontError as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
         return Response(content, media_type=MEDIA_TYPES[file_format], headers={

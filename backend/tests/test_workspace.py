@@ -117,8 +117,11 @@ def test_export_saved_answer_as_docx_and_pdf(tmp_path, monkeypatch):
         conversation = client.post("/api/conversations").json()
         path = f"/api/conversations/{conversation['id']}"
         question, answer = ask(client, path, "Каков срок согласования заявки?")[-1]["messages"]
+        later_question = "Где можно найти номер поданной заявки?"
+        ask(client, path, later_question)
         export_path = f"{path}/messages/{answer['id']}/export"
         source_url = f"https://konturai.example/api/documents/{original['id']}/download"
+        contents = ("Ответ по документам", "Запрос", question["text"], "Ответ", answer["text"], "Источники", name, excerpt)
 
         response = client.get(f"{export_path}/docx")
         assert response.status_code == 200
@@ -126,7 +129,10 @@ def test_export_saved_answer_as_docx_and_pdf(tmp_path, monkeypatch):
         assert response.headers["cache-control"] == "no-store"
         document = Document(BytesIO(response.content))
         docx_text = "\n".join(paragraph.text for paragraph in document.paragraphs)
-        assert all(item in docx_text for item in (answer["text"], "Источники", name, excerpt))
+        assert all(item in docx_text for item in contents)
+        assert later_question not in docx_text
+        assert document.tables[0].cell(0, 1).text == "КонтурAI"
+        assert len(document.inline_shapes) == 1
         assert any(relation.is_external and relation.target_ref == source_url for relation in document.part.rels.values())
 
         response = client.get(f"{export_path}/pdf")
@@ -134,7 +140,9 @@ def test_export_saved_answer_as_docx_and_pdf(tmp_path, monkeypatch):
         assert response.headers["content-type"] == "application/pdf"
         pdf = PdfReader(BytesIO(response.content))
         pdf_text = "\n".join(page.extract_text() for page in pdf.pages)
-        assert all(item in pdf_text for item in (answer["text"], "Источники", name, excerpt))
+        assert all(item in pdf_text for item in contents)
+        assert later_question not in pdf_text
+        assert len(pdf.pages[0].images) == 1
         assert pdf.pages[0]["/Annots"][0].get_object()["/A"]["/URI"] == source_url
 
         assert client.get(f"{path}/messages/{question['id']}/export/pdf").status_code == 404
@@ -146,6 +154,41 @@ def test_export_saved_answer_as_docx_and_pdf(tmp_path, monkeypatch):
         deleted = PdfReader(BytesIO(client.get(f"{export_path}/pdf").content))
         assert excerpt in deleted.pages[0].extract_text()
         assert "/Annots" not in deleted.pages[0]
+
+
+def test_report_export_forms_headings_and_lists_and_paginates():
+    from io import BytesIO
+
+    from docx import Document
+    from pypdf import PdfReader
+
+    from konturai.exports import render_docx, render_pdf
+
+    prose = "Согласование должно завершиться до передачи записи в архив."
+    answer = (
+        "## Краткие выводы\n"
+        "Срок согласования — **два дня**. Поле <номер> & дата регистрации.\n"
+        "- Уточнить дату подачи.\n"
+        f"1. {prose}\n"
+        + (f"{prose}\n" * 55)
+        + "Последний абзац отчёта."
+    )
+    document = Document(BytesIO(render_docx(answer, [])))
+    heading = next(paragraph for paragraph in document.paragraphs if paragraph.text == "Краткие выводы")
+    assert heading.style.name == "Heading 2"
+    assert any(run.text == "два дня" and run.bold for paragraph in document.paragraphs for run in paragraph.runs)
+    assert "•\tУточнить дату подачи." in [paragraph.text for paragraph in document.paragraphs]
+    assert document.paragraphs[-1].text == "Последний абзац отчёта."
+    assert 'w:instr="PAGE"' in document.sections[0].footer.paragraphs[0]._p.xml
+
+    pdf = PdfReader(BytesIO(render_pdf(answer, [])))
+    assert len(pdf.pages) >= 2
+    first_page = pdf.pages[0].extract_text()
+    assert "Краткие выводы" in first_page
+    assert "Срок согласования — два дня. Поле <номер> & дата регистрации." in first_page
+    assert "• Уточнить дату подачи." in first_page
+    assert "Последний абзац отчёта." in pdf.pages[-1].extract_text()
+    assert all(f"Стр. {number}" in page.extract_text() for number, page in enumerate(pdf.pages, start=1))
 
 
 def test_document_markup_is_transmitted_as_text():
