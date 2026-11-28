@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowUpRight, Brain, FileText, MessageSquareText, PanelRight, Pencil, Plus, Search, Send, Trash2, X } from 'lucide-react'
+import type { RefObject } from 'react'
+import { ArrowRight, ArrowUp, ArrowUpRight, Brain, Check, Files, MessageSquareText, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
 import { jsonBody, message, request, streamRequest } from './api'
+import { ConsolePane } from './console'
 
 type Source = { document_id: string; name: string; label: string; text: string }
 type Message = { id: number; role: 'user' | 'assistant'; text: string; sources: Source[] }
@@ -37,9 +39,10 @@ export function useConversations() {
 
 type Conversations = ReturnType<typeof useConversations>
 
-export function RecentConversations({ history, selected, onOpen, onNew }: {
+export function RecentConversations({ history, selected, searchField, onOpen, onNew }: {
   history: Conversations
   selected?: string
+  searchField: RefObject<HTMLInputElement | null>
   onOpen: (id: string) => void
   onNew: () => void
 }) {
@@ -49,16 +52,22 @@ export function RecentConversations({ history, selected, onOpen, onNew }: {
   return (
     <section className="recent" aria-labelledby="recent-title">
       <div className="recent-heading">
-        <h2 id="recent-title">Диалоги</h2>
+        <h2 className="cap" id="recent-title">Диалоги</h2>
         <button className="icon-button" type="button" onClick={onNew} aria-label="Новый диалог" title="Новый диалог">
-          <Plus size={18} aria-hidden="true" />
+          <Plus size={16} aria-hidden="true" />
         </button>
       </div>
-      <label className="recent-search">
-        <Search size={15} aria-hidden="true" />
-        <input type="search" placeholder="Поиск по диалогам" aria-label="Поиск по диалогам" value={filter}
+      <div className="search recent-search">
+        <Search size={14} aria-hidden="true" />
+        <input type="search" ref={searchField} placeholder="Поиск по диалогам" aria-label="Поиск по диалогам" value={filter}
           onChange={event => setFilter(event.target.value)} />
-      </label>
+        {filter ? (
+          <button className="icon-button search-clear" type="button" aria-label="Очистить поиск" onClick={() => {
+            setFilter('')
+            searchField.current?.focus()
+          }}><X size={13} aria-hidden="true" /></button>
+        ) : <kbd aria-hidden="true">Ctrl K</kbd>}
+      </div>
       {history.error && <p className="recent-status" role="alert">{history.error}</p>}
       {history.loading && <p className="recent-status" role="status">Загружаем диалоги…</p>}
       {!history.loading && !history.error && !visible.length && <p className="recent-status">
@@ -69,9 +78,9 @@ export function RecentConversations({ history, selected, onOpen, onNew }: {
           {visible.map(item => (
             <li key={item.id}>
               <button type="button" aria-current={item.id === selected ? 'true' : undefined}
-                aria-label={`Открыть диалог «${item.title}»`} onClick={() => onOpen(item.id)}>
-                <MessageSquareText size={16} aria-hidden="true" />
+                aria-label={`Открыть диалог «${item.title}»`} title={item.title} onClick={() => onOpen(item.id)}>
                 <span>{item.title}</span>
+                <time dateTime={item.updated_at}><MessageSquareText size={11} aria-hidden="true" />{dateFormat.format(new Date(item.updated_at))}</time>
               </button>
             </li>
           ))}
@@ -81,18 +90,78 @@ export function RecentConversations({ history, selected, onOpen, onNew }: {
   )
 }
 
-export function Chat({ initialId, onConversation, onHistoryChange, onNew, onSource }: {
+function SourcesPanel({ reply, drawer, onClose, onSource }: {
+  reply?: Message
+  drawer: boolean
+  onClose: () => void
+  onSource: (id: string) => void
+}) {
+  const [index, setIndex] = useState(0)
+  const sources = reply?.sources ?? []
+  const source = sources[index]
+  const documents = new Set(sources.map(item => item.document_id)).size
+  return (
+    <ConsolePane id="chat-sources" label="Источники ответа" className="source-panel" drawer={drawer} onClose={onClose}>
+      <header className="source-panel-heading">
+        <h2 className="cap">Источники</h2>
+        {sources.length > 0 && <span className="cap source-count"><Check size={12} aria-hidden="true" />Цитат: {sources.length}</span>}
+        <button className="icon-button" type="button" aria-label="Закрыть панель источников" onClick={onClose}><X size={15} aria-hidden="true" /></button>
+      </header>
+      {source ? (
+        <>
+          <div className="source-graph" role="group" aria-label="Связь ответа с цитатами">
+            <span className="graph-origin">Ответ</span>
+            <ArrowRight size={13} aria-hidden="true" />
+            <span className="graph-documents">{documents} {documents === 1 ? 'документ' : 'документа'}</span>
+            <ArrowRight size={13} aria-hidden="true" />
+            <div className="graph-nodes">
+              {sources.map((item, i) => (
+                <button type="button" key={i} aria-label={`Цитата ${i + 1}: ${item.name}`} aria-pressed={i === index}
+                  onClick={() => setIndex(i)}>{i + 1}</button>
+              ))}
+            </div>
+          </div>
+          <div className="source-caption">
+            <span className="cap">Документ</span>
+            <button className="mono-link" type="button" onClick={() => onSource(source.document_id)}>Открыть <ArrowUpRight size={13} aria-hidden="true" /></button>
+          </div>
+          <section className="source-detail" aria-label="Выбранная цитата" aria-live="polite">
+            <h3>{source.name}</h3>
+            <p className="cap">{source.label}</p>
+            <blockquote>{source.text}</blockquote>
+          </section>
+          <section className="source-list" aria-labelledby="citations-title">
+            <h3 className="cap" id="citations-title">Цитаты ответа</h3>
+            <ul>
+              {sources.map((item, i) => (
+                <li key={i}><button type="button" aria-pressed={i === index} onClick={() => setIndex(i)}>
+                  <span>{i + 1}</span><strong title={item.name}>{item.name}</strong><small title={item.label}>{item.label}</small>
+                </button></li>
+              ))}
+            </ul>
+          </section>
+        </>
+      ) : (
+        <p className="source-empty">{reply ? 'У этого ответа нет подтверждённых источников.' : 'Здесь появятся цитаты из документов после ответа.'}</p>
+      )}
+    </ConsolePane>
+  )
+}
+
+export function Chat({ initialId, onConversation, onHistoryChange, onSource, onLibrary, sourcesOpen, sourceDrawer, onOpenSources, onCloseSources }: {
   initialId?: string
   onConversation: (id?: string) => void
   onHistoryChange: () => void
-  onNew: () => void
   onSource: (id: string) => void
+  onLibrary: () => void
+  sourcesOpen: boolean
+  sourceDrawer: boolean
+  onOpenSources: (control: HTMLButtonElement) => void
+  onCloseSources: () => void
 }) {
   const firstConversation = useRef(initialId)
   const activeRequest = useRef<AbortController | null>(null)
   const transcript = useRef<HTMLDivElement>(null)
-  const sourcesHeading = useRef<HTMLHeadingElement>(null)
-  const sourcesToggle = useRef<HTMLButtonElement>(null)
   const [conversation, setConversation] = useState(initialId)
   const [messages, setMessages] = useState<Message[]>([])
   const [question, setQuestion] = useState('')
@@ -100,11 +169,9 @@ export function Chat({ initialId, onConversation, onHistoryChange, onNew, onSour
   const [error, setError] = useState('')
   const [progress, setProgress] = useState('')
   const [loading, setLoading] = useState(Boolean(initialId))
-  const [sourcesOpen, setSourcesOpen] = useState(() => window.matchMedia('(min-width: 1120px)').matches)
   const [selectedReply, setSelectedReply] = useState<number>()
   const latestReply = messages.filter(item => item.role === 'assistant').at(-1)
   const activeReply = messages.find(item => item.id === selectedReply) ?? latestReply
-  const sources = activeReply?.sources ?? []
 
   useEffect(() => {
     const abort = new AbortController()
@@ -163,114 +230,81 @@ export function Chat({ initialId, onConversation, onHistoryChange, onNew, onSour
       }
     } finally {
       activeRequest.current = null
+      if (!abort.signal.aborted) onHistoryChange()
       setPendingQuestion('')
       setProgress('')
-      onHistoryChange()
     }
   }
 
-  function showSources(reply?: Message) {
-    if (reply) setSelectedReply(reply.id)
-    setSourcesOpen(true)
-    requestAnimationFrame(() => sourcesHeading.current?.focus())
-  }
-
-  function closeSources() {
-    setSourcesOpen(false)
-    sourcesToggle.current?.focus()
-  }
-
   return (
-    <div className={`chat-layout${sourcesOpen ? ' with-sources' : ''}`}>
-      <div className="chat-canvas">
-        <header className="chat-heading">
-          <div><h1>Чат</h1><p>Вопросы по документам из библиотеки</p></div>
-          <div className="chat-heading-actions">
-            <button className="secondary button-icon compact-new-chat" type="button" aria-label="Новый диалог"
-              disabled={Boolean(pendingQuestion) || loading} onClick={onNew}><Plus size={17} aria-hidden="true" /></button>
-            <button className="secondary button-icon sources-toggle" type="button" ref={sourcesToggle}
-              aria-expanded={sourcesOpen} aria-controls={sourcesOpen ? 'chat-sources' : undefined}
-              onClick={() => sourcesOpen ? closeSources() : showSources()}>
-              <PanelRight size={16} aria-hidden="true" />Источники
-            </button>
-          </div>
-        </header>
-        <section className="chat-panel" aria-label="Диалог">
-          <div className="transcript" ref={transcript} aria-live="polite">
+    <div className={`chat-layout${sourcesOpen && !sourceDrawer ? ' with-sources' : ''}`}>
+      <section className="chat-canvas" aria-labelledby="chat-title">
+        <h1 className="visually-hidden" id="chat-title">Чат</h1>
+        <div className="transcript" ref={transcript}>
+          <div className="thread" role="log" aria-label="Стенограмма диалога">
             {loading && <p className="panel-message">Открываем диалог…</p>}
             {!loading && !messages.length && !pendingQuestion && (
               <div className="chat-welcome">
-                <span className="empty-icon"><MessageSquareText size={25} aria-hidden="true" /></span>
-                <h2>О чём хотите спросить?</h2>
-                <p>Задайте вопрос по документам из библиотеки. КонтурAI покажет фрагменты, на которых основан ответ.</p>
+                <p className="cap">Новый диалог</p>
+                <h2 className="ask">Что хотите узнать из документов?</h2>
+                <p>Задайте вопрос по материалам из библиотеки. Вместе с ответом КонтурAI покажет подходящие цитаты.</p>
+                <button className="welcome-link" type="button" onClick={onLibrary}>
+                  <Files size={16} aria-hidden="true" /><span>Открыть библиотеку документов</span><ArrowRight size={15} aria-hidden="true" />
+                </button>
               </div>
             )}
-            {messages.map(item => (
-              <article className={`chat-message ${item.role}`} key={item.id}>
-                <h2>{item.role === 'user' ? 'Вы' : 'КонтурAI'}</h2>
-                <p>{item.text}</p>
-                {item.role === 'assistant' && conversation && (
+            {messages.map(item => item.role === 'user' ? (
+              <article className="chat-question" key={item.id}>
+                <p className="cap">Вы спросили</p>
+                <h2 className="ask">{item.text}</h2>
+              </article>
+            ) : (
+              <article className="chat-reply" key={item.id}>
+                <p className="cap">Ответ</p>
+                <h3>КонтурAI</h3>
+                <p className="reply-text">{item.text}</p>
+                {conversation && (
                   <div className="answer-exports" role="group" aria-label="Действия с ответом">
                     {item.sources.length > 0 && (
-                      <button type="button" className="answer-sources" aria-label="Источники ответа"
-                        aria-pressed={sourcesOpen && activeReply?.id === item.id} onClick={() => showSources(item)}>
-                        <FileText size={14} aria-hidden="true" />Источники · {item.sources.length}
+                      <button type="button" className="mono-link" aria-pressed={sourcesOpen && activeReply?.id === item.id}
+                        onClick={event => { setSelectedReply(item.id); onOpenSources(event.currentTarget) }}>
+                        Источники · {item.sources.length} <ArrowUpRight size={13} aria-hidden="true" />
                       </button>
                     )}
                     {(['docx', 'pdf'] as const).map(format => (
-                      <a key={format} href={`${endpoint}/${conversation}/messages/${item.id}/export/${format}`} download
-                        aria-label={`Скачать ответ в ${format.toUpperCase()}`}>
-                        {format.toUpperCase()}
-                      </a>
+                      <a className="mono-link" key={format} href={`${endpoint}/${conversation}/messages/${item.id}/export/${format}`} download
+                        aria-label={`Скачать ответ в ${format.toUpperCase()}`}>{format.toUpperCase()}</a>
                     ))}
                   </div>
                 )}
               </article>
             ))}
-            {pendingQuestion && <article className="chat-message user"><h2>Вы</h2><p>{pendingQuestion}</p></article>}
-            {progress && <p className="chat-progress" role="status">{progress}</p>}
+            {pendingQuestion && <article className="chat-question"><p className="cap">Вы спросили</p><h2 className="ask">{pendingQuestion}</h2></article>}
+            {progress && <p className="chat-progress" role="status"><span className="spinner" aria-hidden="true" />{progress}</p>}
           </div>
-          <form className="composer" onSubmit={event => { event.preventDefault(); void send() }}>
+        </div>
+        <form className="composer" onSubmit={event => { event.preventDefault(); void send() }}>
+          <div className="thread">
             {error && <p className="inline-error" role="alert">{error}</p>}
-            <textarea aria-label="Вопрос по документам" placeholder="Введите вопрос по документам" rows={2} maxLength={1600}
-              disabled={Boolean(pendingQuestion) || loading} value={question} onChange={event => setQuestion(event.target.value)} />
-            <button className="primary button-icon" disabled={!question.trim() || Boolean(pendingQuestion) || loading}>
-              <Send size={16} aria-hidden="true" />Отправить
-            </button>
-          </form>
-        </section>
-      </div>
-      {sourcesOpen && (
-        <aside className="source-panel" id="chat-sources" aria-labelledby="sources-heading">
-          <div className="source-panel-heading">
-            <h2 id="sources-heading" ref={sourcesHeading} tabIndex={-1}>Источники ответа</h2>
-            <button className="icon-button" type="button" aria-label="Закрыть панель источников" onClick={closeSources}>
-              <X size={17} aria-hidden="true" />
-            </button>
+            <div className="composer-row">
+              <textarea aria-label="Вопрос по документам" placeholder="Спросите по документам…" rows={1} maxLength={1600}
+                disabled={Boolean(pendingQuestion) || loading} value={question} onChange={event => setQuestion(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+                    event.preventDefault()
+                    void send()
+                  }
+                }} />
+              <button className="composer-send" type="submit" aria-label="Отправить" title="Отправить (Ctrl + Enter)"
+                disabled={!question.trim() || Boolean(pendingQuestion) || loading}>
+                <ArrowUp size={17} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="composer-foot"><span>Ctrl ↵ отправить</span><span>{window.location.host}</span></div>
           </div>
-          {sources.length > 0 ? (
-            <div className="source-stack" key={activeReply?.id}>
-              {sources.map((source, index) => (
-                <details className="source-entry" key={index} open={index === 0}>
-                  <summary>
-                    <FileText size={16} aria-hidden="true" />
-                    <span><strong>{source.name}</strong><small>{source.label}</small></span>
-                  </summary>
-                  <blockquote>{source.text}</blockquote>
-                  <button className="source-link" onClick={() => onSource(source.document_id)}>
-                    Открыть документ <ArrowUpRight size={14} aria-hidden="true" />
-                  </button>
-                </details>
-              ))}
-            </div>
-          ) : (
-            <div className="source-empty">
-              <span className="empty-icon"><FileText size={21} aria-hidden="true" /></span>
-              <p>{activeReply ? 'У этого ответа нет подтверждённых источников.' : 'Здесь появятся фрагменты документов после ответа.'}</p>
-            </div>
-          )}
-        </aside>
-      )}
+        </form>
+      </section>
+      {sourcesOpen && <SourcesPanel key={activeReply?.id} reply={activeReply} drawer={sourceDrawer} onClose={onCloseSources} onSource={onSource} />}
     </div>
   )
 }

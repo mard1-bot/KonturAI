@@ -4,9 +4,10 @@ import { createRoot } from 'react-dom/client'
 import { Chat, History, Memory, RecentConversations, useConversations } from './assistant'
 import { message, request } from './api'
 import { Connection } from './connection'
+import { ConsoleCrew, ConsolePane, inspectorDrawer, sidebarDrawer, useMedia } from './console'
 import {
-  ArrowDownToLine, Check, CloudUpload, FileSearch, FileText, Files, HardDrive, History as HistoryIcon, Brain, MessageSquare,
-  Moon, Search, Settings2, ShieldCheck, Sun, Trash2, X,
+  ArrowDownToLine, Brain, Check, CloudUpload, FileSearch, FileText, Files, History as HistoryIcon,
+  MessageSquare, Moon, PanelLeft, PanelRight, Search, Settings2, Sun, Trash2, X,
 } from 'lucide-react'
 import './styles.css'
 
@@ -42,6 +43,7 @@ function formatSize(bytes: number) {
 function DocumentLibrary({ initialId }: { initialId?: string }) {
   const input = useRef<HTMLInputElement>(null)
   const dragDepth = useRef(0)
+  const preview = useRef<HTMLElement>(null)
   const uploadRequest = useRef<AbortController>(null)
   const [documents, setDocuments] = useState<DocumentSummary[]>([])
   const [selectedId, setSelectedId] = useState<string | undefined>(initialId)
@@ -75,6 +77,12 @@ function DocumentLibrary({ initialId }: { initialId?: string }) {
       .then(setDetail)
       .catch(error => { if (!abort.signal.aborted) setDetailError(message(error)) })
     return () => abort.abort()
+  }, [selectedId])
+
+  useEffect(() => {
+    if (selectedId && window.matchMedia(inspectorDrawer).matches) {
+      preview.current?.scrollIntoView({ block: 'start' })
+    }
   }, [selectedId])
 
   function select(id: string | undefined) {
@@ -153,62 +161,61 @@ function DocumentLibrary({ initialId }: { initialId?: string }) {
   )
 
   return (
-    <>
-      <header className="page-heading">
-        <h1>Документы</h1>
-        <p>Добавляйте документы и проверяйте извлечённый текст.</p>
-      </header>
+    <div className="documents-layout">
+      <div className="document-library">
+        <header className="page-heading">
+          <h1>Документы</h1>
+        </header>
 
-      <section
-        className={`upload-area${dragging ? ' is-dragging' : ''}`}
-        aria-label="Добавление документа"
-        onDragEnter={event => {
-          event.preventDefault()
-          if (event.dataTransfer.types.includes('Files')) {
-            dragDepth.current += 1
-            setDragging(true)
-          }
-        }}
-        onDragOver={event => event.preventDefault()}
-        onDragLeave={() => {
-          if (dragDepth.current > 0) dragDepth.current -= 1
-          if (dragDepth.current === 0) setDragging(false)
-        }}
-        onDrop={drop}
-      >
-        <div className="upload-icon"><CloudUpload size={25} aria-hidden="true" /></div>
-        <div className="upload-copy">
-          <h2>Добавить документ</h2>
-          <p>Перетащите файл сюда или выберите его на устройстве.</p>
-          <div className="formats"><span>PDF</span><span>DOCX</span><span>TXT</span><span>PNG</span><span>JPEG</span><span className="limit">До 20 МБ</span></div>
-        </div>
-        <input
-          type="file"
-          ref={input}
-          hidden
-          accept=".txt,.docx,.pdf,.png,.jpg,.jpeg"
-          onChange={event => {
-            const file = event.currentTarget.files?.[0]
-            event.currentTarget.value = ''
-            if (file) void upload(file)
+        <section
+          className={`upload-area${dragging ? ' is-dragging' : ''}`}
+          aria-label="Добавление документа"
+          onDragEnter={event => {
+            event.preventDefault()
+            if (event.dataTransfer.types.includes('Files')) {
+              dragDepth.current += 1
+              setDragging(true)
+            }
           }}
-        />
-        <button className="primary" disabled={uploading || loading || deleting} onClick={() => input.current?.click()}>
-          {uploading ? uploadStage : 'Выбрать файл'}
-        </button>
-      </section>
+          onDragOver={event => event.preventDefault()}
+          onDragLeave={() => {
+            if (dragDepth.current > 0) dragDepth.current -= 1
+            if (dragDepth.current === 0) setDragging(false)
+          }}
+          onDrop={drop}
+        >
+          <div className="upload-icon"><CloudUpload size={25} aria-hidden="true" /></div>
+          <div className="upload-copy">
+            <h2>Добавить документ</h2>
+            <p>Перетащите файл сюда или выберите его на устройстве.</p>
+            <p className="formats">PDF, DOCX, TXT, PNG, JPEG · до 20 МБ</p>
+          </div>
+          <input
+            type="file"
+            ref={input}
+            hidden
+            accept=".txt,.docx,.pdf,.png,.jpg,.jpeg"
+            onChange={event => {
+              const file = event.currentTarget.files?.[0]
+              event.currentTarget.value = ''
+              if (file) void upload(file)
+            }}
+          />
+          <button className="primary" disabled={uploading || loading || deleting} onClick={() => input.current?.click()}>
+            {uploading ? uploadStage : 'Выбрать файл'}
+          </button>
+        </section>
 
-      {notice && (
-        <div className={`notice${notice.error ? ' error' : ''}`} role={notice.error ? 'alert' : 'status'}>
-          {!notice.error && <Check size={16} aria-hidden="true" />}{notice.text}
-          <button className="icon-button" aria-label="Закрыть уведомление" onClick={() => setNotice(undefined)}><X size={16} /></button>
-        </div>
-      )}
+        {notice && (
+          <div className={`notice${notice.error ? ' error' : ''}`} role={notice.error ? 'alert' : 'status'}>
+            {!notice.error && <Check size={16} aria-hidden="true" />}{notice.text}
+            <button className="icon-button" aria-label="Закрыть уведомление" onClick={() => setNotice(undefined)}><X size={16} /></button>
+          </div>
+        )}
 
-      <div className="panels">
         <section className="panel library" aria-labelledby="library-title">
           <div className="panel-header">
-            <div className="panel-title"><h2 id="library-title">Библиотека</h2><span className="count">{documents.length}</span></div>
+            <div className="panel-title"><h2 className="cap" id="library-title">Библиотека</h2><span className="count">{documents.length}</span></div>
             <form className="search" role="search" onSubmit={(event: FormEvent) => event.preventDefault()}>
               <Search size={17} aria-hidden="true" />
               <input aria-label="Поиск по названию" placeholder="Поиск по названию" type="search" value={filter} onChange={event => setFilter(event.target.value)} />
@@ -250,44 +257,43 @@ function DocumentLibrary({ initialId }: { initialId?: string }) {
             </div>
           )}
         </section>
-
-        <section className="panel preview" aria-labelledby="preview-title">
-          <div className="panel-header"><h2 id="preview-title">Предпросмотр</h2></div>
-          {!selectedId ? (
-            <div className="panel-empty">
-              <span className="empty-icon"><FileSearch size={24} aria-hidden="true" /></span>
-              <strong>Документ не выбран</strong>
-              <p>Выберите файл из библиотеки, чтобы просмотреть текст.</p>
-            </div>
-          ) : detailError ? <p className="panel-message" role="alert">{detailError}</p>
-            : !detail ? <p className="panel-message" role="status">Открываем документ…</p>
-            : (
-              <div className="preview-body">
-                <div className="preview-toolbar">
-                  <h3>{detail.name}</h3>
-                  <div className="actions">
-                    <a className="icon-button" href={`/api/documents/${detail.id}/download`} download aria-label="Скачать оригинал" title="Скачать оригинал">
-                      <ArrowDownToLine size={18} aria-hidden="true" />
-                    </a>
-                    <button className="icon-button danger" disabled={deleting || uploading} onClick={() => void remove(detail)} aria-label="Удалить документ" title="Удалить документ">
-                      <Trash2 size={18} aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
-                {detail.skipped_pages > 0 && <p className="page-note">Страниц без извлечённого текста: {detail.skipped_pages}.</p>}
-                <div className="sections">
-                  {detail.sections.map((section, index) => (
-                    <article className="text-section" key={index}>
-                      <h4>{section.label}</h4>
-                      <p>{section.text}</p>
-                    </article>
-                  ))}
+      </div>
+      <section className="preview" ref={preview} aria-labelledby="preview-title">
+        <div className="panel-header"><h2 className="cap" id="preview-title">Предпросмотр</h2></div>
+        {!selectedId ? (
+          <div className="panel-empty">
+            <span className="empty-icon"><FileSearch size={24} aria-hidden="true" /></span>
+            <strong>Документ не выбран</strong>
+            <p>Выберите файл из библиотеки, чтобы просмотреть текст.</p>
+          </div>
+        ) : detailError ? <p className="panel-message" role="alert">{detailError}</p>
+          : !detail ? <p className="panel-message" role="status">Открываем документ…</p>
+          : (
+            <div className="preview-body">
+              <div className="preview-toolbar">
+                <h3>{detail.name}</h3>
+                <div className="actions">
+                  <a className="icon-button" href={`/api/documents/${detail.id}/download`} download aria-label="Скачать оригинал" title="Скачать оригинал">
+                    <ArrowDownToLine size={18} aria-hidden="true" />
+                  </a>
+                  <button className="icon-button danger" disabled={deleting || uploading} onClick={() => void remove(detail)} aria-label="Удалить документ" title="Удалить документ">
+                    <Trash2 size={18} aria-hidden="true" />
+                  </button>
                 </div>
               </div>
-            )}
-        </section>
-      </div>
-    </>
+              {detail.skipped_pages > 0 && <p className="page-note">Страниц без извлечённого текста: {detail.skipped_pages}.</p>}
+              <div className="sections">
+                {detail.sections.map((section, index) => (
+                  <article className="text-section" key={index}>
+                    <h4>{section.label}</h4>
+                    <p>{section.text}</p>
+                  </article>
+                ))}
+              </div>
+            </div>
+          )}
+      </section>
+    </div>
   )
 }
 
@@ -315,10 +321,25 @@ function App() {
   const [chatRevision, setChatRevision] = useState(0)
   const [documentId, setDocumentId] = useState<string>()
   const [theme, setTheme] = useState(initialTheme)
+  const [desktopSidebar, setDesktopSidebar] = useState(true)
+  const [mobileSidebar, setMobileSidebar] = useState(false)
+  const [desktopSources, setDesktopSources] = useState(true)
+  const [mobileSources, setMobileSources] = useState(false)
+  const sidebarIsDrawer = useMedia(sidebarDrawer)
+  const sourcesAreDrawer = useMedia(inspectorDrawer)
+  const sidebarOpen = sidebarIsDrawer ? mobileSidebar : desktopSidebar
+  const sourcesOpen = sourcesAreDrawer ? mobileSources : desktopSources
+  const setSidebarOpen = sidebarIsDrawer ? setMobileSidebar : setDesktopSidebar
+  const setSourcesOpen = sourcesAreDrawer ? setMobileSources : setDesktopSources
+  const sidebarToggle = useRef<HTMLButtonElement>(null)
+  const sourcesToggle = useRef<HTMLButtonElement>(null)
+  const sourceControl = useRef<HTMLButtonElement>(null)
+  const searchField = useRef<HTMLInputElement>(null)
   const history = useConversations()
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#141e2c' : '#dbe5ed')
     try {
       localStorage.setItem('konturai-theme', theme)
     } catch {
@@ -326,67 +347,118 @@ function App() {
     }
   }, [theme])
 
+  useEffect(() => {
+    function search(event: KeyboardEvent) {
+      if (event.key.toLowerCase() !== 'k' || !(event.ctrlKey || event.metaKey) || event.altKey) return
+      event.preventDefault()
+      setMobileSources(false)
+      setSidebarOpen(true)
+      if (searchField.current && !mobileSources) searchField.current.focus()
+      else requestAnimationFrame(() => searchField.current?.focus())
+    }
+    window.addEventListener('keydown', search)
+    return () => window.removeEventListener('keydown', search)
+  }, [mobileSources, setSidebarOpen])
+
+  function closeSidebar() {
+    setSidebarOpen(false)
+    requestAnimationFrame(() => sidebarToggle.current?.focus())
+  }
+
+  function openSources(control: HTMLButtonElement) {
+    sourceControl.current = control
+    setSourcesOpen(true)
+  }
+
+  function closeSources() {
+    setSourcesOpen(false)
+    requestAnimationFrame(() => {
+      const control = sourceControl.current
+      if (control?.isConnected) control.focus()
+      else sourcesToggle.current?.focus()
+    })
+  }
+
   function navigate(next: Page) {
     if (next === 'documents') setDocumentId(undefined)
     if (next === 'history') history.reload()
+    if (sidebarIsDrawer) closeSidebar()
+    setMobileSources(false)
     setPage(next)
   }
 
   function openConversation(id?: string) {
+    navigate('chat')
     if (id && id === conversation && page === 'chat') return
     setChatRevision(revision => revision + 1)
     setConversation(id)
-    setPage('chat')
   }
-
-  const startConversation = () => openConversation()
 
   return (
     <div className="shell">
       <header className="topbar">
-        <button className="brand" type="button" onClick={() => navigate('chat')} aria-label="КонтурAI — перейти к чату">
-          <span className="brand-mark" aria-hidden="true"><span /><span /></span>
-          <span>Контур<span className="brand-accent">AI</span></span>
+        <button className="icon-button sidebar-toggle" type="button" ref={sidebarToggle}
+          aria-label={sidebarOpen ? 'Скрыть диалоги и разделы' : 'Показать диалоги и разделы'} aria-expanded={sidebarOpen}
+          aria-controls={sidebarOpen ? 'console-sidebar' : undefined} onClick={() => setSidebarOpen(!sidebarOpen)}>
+          <PanelLeft size={16} aria-hidden="true" />
         </button>
+        <div className="brand-group">
+          <button className="brand" type="button" onClick={() => navigate('chat')} aria-label="КонтурAI — перейти к чату">
+            <span className="brand-mark" aria-hidden="true"><span /><span /></span><b>КонтурAI</b>
+          </button>
+          <span className="brand-page"><span aria-hidden="true">/</span> {navigation.find(item => item.id === page)?.label}</span>
+        </div>
         <div className="workspace-bar-actions">
-          <span className="workspace-host" title={window.location.host}><HardDrive size={15} aria-hidden="true" />{window.location.host}</span>
-          <button className="icon-button theme-toggle" type="button"
+          <button className="workspace-host" type="button" onClick={() => navigate('connection')} title={window.location.host}>
+            <span className="host-mark" aria-hidden="true" /><span>{window.location.host}</span>
+          </button>
+          {page === 'chat' && <button className="icon-button sources-toggle" type="button" ref={sourcesToggle}
+            aria-label="Источники ответа" aria-pressed={sourcesOpen} aria-controls={sourcesOpen ? 'chat-sources' : undefined}
+            title="Источники ответа" onClick={event => {
+              if (sourcesOpen) {
+                sourceControl.current = event.currentTarget
+                closeSources()
+              } else openSources(event.currentTarget)
+            }}>
+            <PanelRight size={16} aria-hidden="true" />
+          </button>}
+          <button className="icon-button" type="button"
             aria-label={theme === 'dark' ? 'Переключить на светлую тему' : 'Переключить на тёмную тему'}
             title={theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
             onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
-            {theme === 'dark' ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
+            {theme === 'dark' ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
           </button>
         </div>
       </header>
-      <aside className="sidebar" aria-label="Рабочее пространство">
-        <nav className="sidebar-body" aria-label="Разделы">
-          {navigation.map(({ id, label, icon: Icon }) => (
-            <button key={id} className="nav-link" type="button" aria-current={page === id ? 'page' : undefined} onClick={() => navigate(id)}>
-              <Icon size={17} aria-hidden="true" />{label}
-            </button>
-          ))}
-        </nav>
-        <RecentConversations history={history} selected={conversation} onOpen={openConversation} onNew={startConversation} />
-        <div className="sidebar-footer">
-          <span className="shield"><ShieldCheck size={18} aria-hidden="true" /></span>
-          <div><strong>Хранилище КонтурAI</strong><span>Данные текущего экземпляра</span></div>
-        </div>
-      </aside>
-      <main className="workspace">
-        <div className={`workspace-inner${page === 'chat' ? ' is-chat' : ''}`}>
+      <div className={`console-body${sidebarOpen && !sidebarIsDrawer ? ' with-sidebar' : ''}`}>
+        {sidebarOpen && <ConsolePane id="console-sidebar" label="Диалоги и разделы" className="sidebar" drawer={sidebarIsDrawer} onClose={closeSidebar}>
+          {sidebarIsDrawer && <button type="button" className="icon-button drawer-close" aria-label="Закрыть боковую панель" onClick={closeSidebar}><X size={16} aria-hidden="true" /></button>}
+          <RecentConversations history={history} selected={conversation} searchField={searchField} onOpen={openConversation} onNew={() => openConversation()} />
+          <nav className="sidebar-nav" aria-label="Разделы">
+            {navigation.map(({ id, label, icon: Icon }) => (
+              <button key={id} className="icon-button nav-link" type="button" aria-current={page === id ? 'page' : undefined}
+                aria-label={label} title={label} onClick={() => navigate(id)}>
+                <Icon size={16} aria-hidden="true" /><span aria-hidden="true">{label}</span>
+              </button>
+            ))}
+          </nav>
+          <ConsoleCrew />
+        </ConsolePane>}
+        <main className={`workspace${page === 'chat' || page === 'documents' ? ' workspace-flush' : ''}`}>
           {page === 'chat' && <Chat key={chatRevision} initialId={conversation} onConversation={setConversation}
-            onHistoryChange={history.reload} onNew={startConversation} onSource={id => {
+            onHistoryChange={history.reload} onLibrary={() => navigate('documents')} onSource={id => {
+              navigate('documents')
               setDocumentId(id)
-              setPage('documents')
-            }} />}
+            }} sourcesOpen={sourcesOpen} sourceDrawer={sourcesAreDrawer}
+            onOpenSources={openSources} onCloseSources={closeSources} />}
           {page === 'documents' && <DocumentLibrary initialId={documentId} key={documentId ?? 'library'} />}
           {page === 'history' && <History history={history} onOpen={openConversation} onDelete={id => {
             if (id === conversation) setConversation(undefined)
           }} />}
           {page === 'memory' && <Memory />}
           {page === 'connection' && <Connection />}
-        </div>
-      </main>
+        </main>
+      </div>
     </div>
   )
 }
