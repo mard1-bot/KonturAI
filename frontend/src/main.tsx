@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import type { DragEvent, FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Chat, History, Memory } from './assistant'
+import { Chat, History, Memory, RecentConversations, useConversations } from './assistant'
 import { message, request } from './api'
 import { Connection } from './connection'
 import {
   ArrowDownToLine, Check, CloudUpload, FileSearch, FileText, Files, HardDrive, History as HistoryIcon, Brain, MessageSquare,
-  Search, Settings2, ShieldCheck, Trash2, X,
+  Moon, Search, Settings2, ShieldCheck, Sun, Trash2, X,
 } from 'lucide-react'
 import './styles.css'
 
@@ -301,49 +301,86 @@ const navigation = [
 
 type Page = typeof navigation[number]['id']
 
+function initialTheme() {
+  try {
+    return localStorage.getItem('konturai-theme') === 'dark' ? 'dark' : 'light'
+  } catch {
+    return 'light'
+  }
+}
+
 function App() {
   const [page, setPage] = useState<Page>('chat')
   const [conversation, setConversation] = useState<string>()
+  const [chatRevision, setChatRevision] = useState(0)
   const [documentId, setDocumentId] = useState<string>()
+  const [theme, setTheme] = useState(initialTheme)
+  const history = useConversations()
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    try {
+      localStorage.setItem('konturai-theme', theme)
+    } catch {
+      // The theme still applies for the current session.
+    }
+  }, [theme])
 
   function navigate(next: Page) {
     if (next === 'documents') setDocumentId(undefined)
+    if (next === 'history') history.reload()
     setPage(next)
   }
 
+  function openConversation(id?: string) {
+    if (id && id === conversation && page === 'chat') return
+    setChatRevision(revision => revision + 1)
+    setConversation(id)
+    setPage('chat')
+  }
+
+  const startConversation = () => openConversation()
+
   return (
     <div className="shell">
-      <aside className="sidebar" aria-label="КонтурAI">
-        <div className="brand">
-          <div className="brand-mark" aria-hidden="true"><span /><span /></div>
+      <header className="topbar">
+        <button className="brand" type="button" onClick={() => navigate('chat')} aria-label="КонтурAI — перейти к чату">
+          <span className="brand-mark" aria-hidden="true"><span /><span /></span>
           <span>Контур<span className="brand-accent">AI</span></span>
+        </button>
+        <div className="workspace-bar-actions">
+          <span className="workspace-host" title={window.location.host}><HardDrive size={15} aria-hidden="true" />{window.location.host}</span>
+          <button className="icon-button theme-toggle" type="button"
+            aria-label={theme === 'dark' ? 'Переключить на светлую тему' : 'Переключить на тёмную тему'}
+            title={theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
+            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
+            {theme === 'dark' ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
+          </button>
         </div>
-        <nav className="sidebar-body" aria-label="Рабочее пространство">
-          <p className="sidebar-label">Рабочее пространство</p>
+      </header>
+      <aside className="sidebar" aria-label="Рабочее пространство">
+        <nav className="sidebar-body" aria-label="Разделы">
           {navigation.map(({ id, label, icon: Icon }) => (
             <button key={id} className="nav-link" type="button" aria-current={page === id ? 'page' : undefined} onClick={() => navigate(id)}>
-              <Icon size={18} aria-hidden="true" /> {label}
+              <Icon size={17} aria-hidden="true" />{label}
             </button>
           ))}
         </nav>
+        <RecentConversations history={history} selected={conversation} onOpen={openConversation} onNew={startConversation} />
         <div className="sidebar-footer">
-          <span className="shield"><ShieldCheck size={19} aria-hidden="true" /></span>
+          <span className="shield"><ShieldCheck size={18} aria-hidden="true" /></span>
           <div><strong>Хранилище КонтурAI</strong><span>Данные текущего экземпляра</span></div>
         </div>
       </aside>
-
       <main className="workspace">
-        <div className="topbar"><span><HardDrive size={16} aria-hidden="true" /> База знаний</span></div>
-        <div className="workspace-inner">
-          {page === 'chat' && <Chat initialId={conversation} onConversation={setConversation} onSource={id => {
-            setDocumentId(id)
-            setPage('documents')
-          }} />}
+        <div className={`workspace-inner${page === 'chat' ? ' is-chat' : ''}`}>
+          {page === 'chat' && <Chat key={chatRevision} initialId={conversation} onConversation={setConversation}
+            onHistoryChange={history.reload} onNew={startConversation} onSource={id => {
+              setDocumentId(id)
+              setPage('documents')
+            }} />}
           {page === 'documents' && <DocumentLibrary initialId={documentId} key={documentId ?? 'library'} />}
-          {page === 'history' && <History onOpen={id => {
-            setConversation(id)
-            setPage('chat')
-          }} onDelete={id => {
+          {page === 'history' && <History history={history} onOpen={openConversation} onDelete={id => {
             if (id === conversation) setConversation(undefined)
           }} />}
           {page === 'memory' && <Memory />}
