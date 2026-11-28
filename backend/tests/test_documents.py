@@ -1,4 +1,7 @@
+import sqlite3
+import time
 from io import BytesIO
+from threading import Event
 
 import pytest
 from docx import Document
@@ -7,6 +10,7 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from konturai.main import create_app
+from konturai.uploads import UploadQueue, save_document
 
 
 @pytest.fixture
@@ -122,10 +126,19 @@ def test_real_russian_ocr(client, format_name):
     assert document["sections"][0]["label"] == ("Страница 1" if format_name == "PDF" else "Изображение")
 
 
-def test_upload_worker_recovers_queued_job_and_reports_errors(tmp_path):
-    import sqlite3
-    import time
+def wait_for_upload(client, job_id):
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        response = client.get(f"/api/uploads/{job_id}")
+        response.raise_for_status()
+        job = response.json()
+        if job["status"] in {"completed", "failed"}:
+            return job
+        time.sleep(0.1)
+    pytest.fail("Upload worker did not finish")
 
+
+def test_upload_worker_recovers_queued_job_and_reports_errors(tmp_path):
     with TestClient(create_app(tmp_path), base_url="http://localhost", client=("127.0.0.1", 50000)):
         pass
     with sqlite3.connect(tmp_path / "konturai.sqlite3") as connection:
@@ -135,30 +148,74 @@ def test_upload_worker_recovers_queued_job_and_reports_errors(tmp_path):
             ("Текст после перезапуска".encode(),),
         )
 
-    def wait_for_job(client, job_id):
-        deadline = time.monotonic() + 12
-        while time.monotonic() < deadline:
-            response = client.get(f"/api/uploads/{job_id}")
-            response.raise_for_status()
-            job = response.json()
-            if job["status"] in {"completed", "failed"}:
-                return job
-            time.sleep(0.1)
-        pytest.fail("Upload worker did not finish")
-
     with TestClient(create_app(tmp_path), base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
-        recovered = wait_for_job(client, "interrupted")
+        recovered = wait_for_upload(client, "interrupted")
         assert recovered["status"] == "completed", recovered
         assert client.get(f"/api/documents/{recovered['document_id']}").json()["sections"][0]["text"] == "Текст после перезапуска"
 
         pending = client.post("/api/uploads", files={"file": ("bad.txt", b"\xff")})
         assert pending.status_code == 202
-        failed = wait_for_job(client, pending.json()["id"])
+        failed = wait_for_upload(client, pending.json()["id"])
         assert failed["status"] == "failed"
         assert "UTF-8" in failed["error"]
         assert len(client.get("/api/documents").json()) == 1
     with sqlite3.connect(tmp_path / "konturai.sqlite3") as connection:
         assert connection.execute("SELECT COUNT(*) FROM uploads WHERE original IS NOT NULL").fetchone() == (0,)
+
+
+def test_upload_worker_retries_storage_errors_without_duplicating_documents(client, monkeypatch):
+    storage_available = Event()
+    claim = UploadQueue.claim
+    fail = UploadQueue.fail
+    complete_attempts = 0
+    fail_attempts = 0
+
+    def claim_after_recovery(queue):
+        if not storage_available.is_set():
+            raise sqlite3.OperationalError("database is locked")
+        return claim(queue)
+
+    def save_with_transient_error(*args):
+        nonlocal complete_attempts
+        complete_attempts += 1
+        document = save_document(*args)
+        if complete_attempts == 1:
+            raise sqlite3.OperationalError("temporary write failure")
+        return document
+
+    def fail_with_transient_error(queue, job_id, error):
+        nonlocal fail_attempts
+        fail_attempts += 1
+        if fail_attempts == 1:
+            raise sqlite3.OperationalError("temporary write failure")
+        return fail(queue, job_id, error)
+
+    monkeypatch.setattr(UploadQueue, "claim", claim_after_recovery)
+    monkeypatch.setattr(UploadQueue, "fail", fail_with_transient_error)
+    monkeypatch.setattr("konturai.uploads.save_document", save_with_transient_error)
+    try:
+        deadline = time.monotonic() + 5
+        health = client.get("/api/health")
+        while health.status_code == 200 and time.monotonic() < deadline:
+            time.sleep(0.05)
+            health = client.get("/api/health")
+        assert health.status_code == 503
+        accepted = client.post("/api/uploads", files={"file": ("notes.txt", b"Test text")})
+        assert accepted.status_code == 202
+        assert client.get(f'/api/uploads/{accepted.json()["id"]}').json()["status"] == "queued"
+    finally:
+        storage_available.set()
+
+    completed = wait_for_upload(client, accepted.json()["id"])
+    assert completed["status"] == "completed"
+    assert complete_attempts == 2
+    [document] = client.get("/api/documents").json()
+    assert document["id"] == completed["document_id"]
+    assert client.get("/api/health").status_code == 200
+
+    invalid = client.post("/api/uploads", files={"file": ("invalid.txt", b"\xff")}).raise_for_status()
+    assert wait_for_upload(client, invalid.json()["id"])["status"] == "failed"
+    assert fail_attempts == 2
 
 
 def test_docx_sections_retain_headings_and_legacy_txt_gets_numbered_fragments(client):

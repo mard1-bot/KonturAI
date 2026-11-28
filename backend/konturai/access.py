@@ -4,7 +4,9 @@ import binascii
 import hmac
 import os
 from ipaddress import ip_address
+from math import ceil
 from pathlib import Path
+from time import monotonic
 from urllib.parse import SplitResult, urlsplit
 
 from starlette.datastructures import Headers, MutableHeaders
@@ -13,6 +15,9 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+MAX_LOGIN_FAILURES = 8
+LOGIN_WINDOW_SECONDS = 60
+MAX_LOGIN_CLIENTS = 4096
 
 
 def parse_origin(value: str) -> SplitResult:
@@ -61,6 +66,7 @@ class AccessPolicy:
         if self.public and self.public.hostname not in LOCAL_HOSTS and not password:
             raise ValueError("Для сетевого адреса нужны HTTPS и KONTURAI_PASSWORD_FILE.")
         self.credentials = f"konturai:{password}".encode() if password else None
+        self.failed_logins: dict[str | None, tuple[int, float]] = {}
 
     def request_origin(self, scheme: str, headers: Headers) -> str:
         authorities = headers.getlist("host")
@@ -101,14 +107,51 @@ class AccessPolicy:
         except (ValueError, binascii.Error):
             return False
 
+    @staticmethod
+    def login_address(scope: Scope, headers: Headers, trusted_gateway: bool) -> str:
+        if trusted_gateway:
+            forwarded = headers.getlist("x-real-ip")
+            if len(forwarded) == 1:
+                try:
+                    address = ip_address(forwarded[0])
+                    return str(getattr(address, "ipv4_mapped", None) or address)
+                except ValueError:
+                    pass
+        client = scope.get("client")
+        return client[0] if client else ""
+
+    def check_login(self, header: str, client: str) -> tuple[bool, int]:
+        if not header:
+            return False, 0
+        now = monotonic()
+        while self.failed_logins:
+            oldest, (_, expires) = next(iter(self.failed_logins.items()))
+            if expires > now:
+                break
+            del self.failed_logins[oldest]
+
+        # Keep active IP limits even when the table is full by sharing one overflow window.
+        key = client if client in self.failed_logins or len(self.failed_logins) < MAX_LOGIN_CLIENTS else None
+        failures, expires = self.failed_logins.get(key, (0, now + LOGIN_WINDOW_SECONDS))
+        if failures >= MAX_LOGIN_FAILURES:
+            return False, ceil(expires - now)
+
+        valid = self.authenticated(header)
+        if not valid:
+            self.failed_logins[key] = (failures + 1, expires)
+        return valid, 0
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
         headers = Headers(scope=scope)
         scheme = scope["scheme"]
-        if scheme == "http" and headers.getlist("x-forwarded-proto") == ["https"] and await self.gateway_peer(scope):
-            scheme = "https"
+        trusted_gateway = False
+        if scheme == "http" and headers.getlist("x-forwarded-proto") == ["https"]:
+            trusted_gateway = await self.gateway_peer(scope)
+            if trusted_gateway:
+                scheme = "https"
         try:
             current_origin = self.request_origin(scheme, headers)
         except ValueError:
@@ -131,7 +174,16 @@ class AccessPolicy:
             if scheme != "https":
                 await JSONResponse({"detail": "Вход доступен только через HTTPS."}, status_code=403)(scope, receive, send)
                 return
-            if not self.authenticated(headers.get("authorization", "")):
+            valid, retry_after = self.check_login(
+                headers.get("authorization", ""), self.login_address(scope, headers, trusted_gateway),
+            )
+            if retry_after:
+                await JSONResponse(
+                    {"detail": "Слишком много неудачных попыток входа. Повторите попытку позже."},
+                    status_code=429, headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+                )(scope, receive, send)
+                return
+            if not valid:
                 await JSONResponse(
                     {"detail": "Требуется вход."}, status_code=401,
                     headers={"WWW-Authenticate": 'Basic realm="KonturAI", charset="UTF-8"', "Cache-Control": "no-store"},

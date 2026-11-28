@@ -7,7 +7,7 @@ from docx import Document
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
-from konturai.assistant import Answer, Citation, ModelError
+from konturai.assistant import UNCERTAIN, Answer, Citation, ModelError
 from konturai.main import create_app
 from konturai.maintenance import DATABASE_NAME, MaintenanceError, copy_database, restore_database
 
@@ -118,8 +118,16 @@ def test_explicit_document_name_disambiguates_shared_clause_numbers(tmp_path):
         upload(client, "Регламент.txt", "6.1.1 Размер шрифта — не менее 10 пт.")
         upload(client, "Регламент 2021.txt", "6.1.1 Размер шрифта — не менее 11 пт.")
         latest = upload(client, "Регламент 2026.txt", "6.1.1 Размер шрифта — не менее 14 пт.")
+        document = Document()
+        document.add_paragraph("6.1.1 Размер шрифта — не менее 18 пт.")
+        content = BytesIO()
+        document.save(content)
+        for name in ("Регламент 2026.docx", "Регламент 2026.txt.docx"):
+            client.post("/api/documents", files={"file": (name, content.getvalue())}).raise_for_status()
+
         conversation = client.post("/api/conversations").raise_for_status().json()
-        response = client.post(f'/api/conversations/{conversation["id"]}/messages', json={
+        path = f'/api/conversations/{conversation["id"]}/messages'
+        response = client.post(path, json={
             "text": "Какой минимальный размер шрифта указан в пункте 6.1.1 файла Регламент 2026.txt?",
         }).raise_for_status()
         reply = json.loads(response.text.splitlines()[-1])["messages"][1]
@@ -127,3 +135,9 @@ def test_explicit_document_name_disambiguates_shared_clause_numbers(tmp_path):
         assert [(source["document_id"], source["quote"]) for source in reply["sources"]] == [
             (latest, "Размер шрифта — не менее 14 пт"),
         ]
+        missing = client.post(path, json={
+            "text": "Какой минимальный размер шрифта указан в пункте 6.1.1 файла Регламент 2026.pdf?",
+        }).raise_for_status()
+        reply = json.loads(missing.text.splitlines()[-1])["messages"][1]
+        assert reply["text"] == UNCERTAIN
+        assert reply["sources"] == []

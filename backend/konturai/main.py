@@ -65,12 +65,13 @@ def create_app(
     search = LibrarySearch(connect, engine)
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI):
+    async def lifespan(app: FastAPI):
         with workspace_lock(data_path):
             with closing(connect()) as connection, connection:
                 connection.executescript(SCHEMA + WORKSPACE_SCHEMA + UPLOAD_SCHEMA + REPORT_SCHEMA)
                 uploads.recover(connection)
             worker = asyncio.create_task(uploads.run())
+            app.state.upload_worker = worker
             try:
                 yield
             finally:
@@ -95,8 +96,14 @@ def create_app(
 
     @app.get("/api/health")
     def health():
-        with closing(connect()) as connection:
-            connection.execute("SELECT 1 FROM documents LIMIT 1").fetchone()
+        worker = getattr(app.state, "upload_worker", None)
+        if worker is None or worker.done() or not uploads.ready:
+            raise HTTPException(503, "Очередь загрузок временно недоступна.")
+        try:
+            with closing(connect()) as connection:
+                connection.execute("SELECT 1 FROM documents LIMIT 1").fetchone()
+        except sqlite3.Error as error:
+            raise HTTPException(503, "Хранилище временно недоступно.") from error
         return {"status": "ok"}
 
     @app.get("/api/metrics", include_in_schema=False)

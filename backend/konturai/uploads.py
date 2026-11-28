@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import signal
 import sqlite3
@@ -19,6 +20,7 @@ MAX_PENDING_UPLOADS = 8
 MAX_PENDING_BYTES = 64 * 1024 * 1024
 EXTRACTION_TIMEOUT = 180
 WORKER_DIR = Path(__file__).resolve().parents[1]
+logger = logging.getLogger("uvicorn.error")
 
 UPLOAD_SCHEMA = """
 CREATE TABLE IF NOT EXISTS uploads (
@@ -102,6 +104,7 @@ class UploadQueue:
     def __init__(self, connect: Callable[[], sqlite3.Connection]):
         self.connect = connect
         self.processing = asyncio.Semaphore(1)
+        self.ready = True
 
     def enqueue(self, name: str, extension: str, content: bytes) -> dict:
         queued = {"id": uuid4().hex, "status": "queued"}
@@ -153,9 +156,30 @@ class UploadQueue:
                 "UPDATE uploads SET status = 'failed', original = NULL, error = ? WHERE id = ?", (error, job_id),
             )
 
+    async def retry_database[T](self, operation: Callable[..., T], *args) -> T:
+        delay = 0.4
+        while True:
+            pending = asyncio.create_task(asyncio.to_thread(operation, *args))
+            try:
+                result = await asyncio.shield(pending)
+            except asyncio.CancelledError:
+                # Let the transaction finish before releasing the workspace lock on shutdown.
+                with suppress(sqlite3.Error):
+                    await pending
+                raise
+            except sqlite3.OperationalError:
+                if self.ready:
+                    logger.warning("Upload queue storage unavailable; retrying")
+                self.ready = False
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 5)
+            else:
+                self.ready = True
+                return result
+
     async def run(self) -> None:
         while True:
-            job = await asyncio.to_thread(self.claim)
+            job = await self.retry_database(self.claim)
             if job is None:
                 await asyncio.sleep(0.4)
                 continue
@@ -163,8 +187,8 @@ class UploadQueue:
             try:
                 async with self.processing:
                     extracted = await extract_limited(job["original"], job["extension"])
-                await asyncio.to_thread(self.complete, job, extracted)
+                await self.retry_database(self.complete, job, extracted)
             except DocumentError as error:
-                await asyncio.to_thread(self.fail, job["id"], str(error))
+                await self.retry_database(self.fail, job["id"], str(error))
             except Exception:
-                await asyncio.to_thread(self.fail, job["id"], "Не удалось обработать документ.")
+                await self.retry_database(self.fail, job["id"], "Не удалось обработать документ.")

@@ -18,7 +18,7 @@ from .assistant import (
     generate_within_context, quoted_clause_bound, verified_sources,
 )
 from .exports import MEDIA_TYPES, ExportSource, PdfFontError, render_docx, render_pdf
-from .extraction import preview_sections
+from .extraction import MEDIA_TYPES as DOCUMENT_MEDIA_TYPES, preview_sections
 from .retrieval import LibrarySearch
 
 logger = logging.getLogger("uvicorn.error")
@@ -27,6 +27,7 @@ MAX_CONVERSATIONS = 500
 MAX_MEMORY_ENTRIES = 500
 MAX_MESSAGES_PER_CONVERSATION = 200
 MAX_MESSAGES = 10_000
+DOCUMENT_EXTENSIONS = "|".join(re.escape(extension) for extension in DOCUMENT_MEDIA_TYPES)
 
 WORKSPACE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversations (
@@ -80,20 +81,24 @@ def named_documents(connect: Callable[[], sqlite3.Connection], question: str) ->
     phrasing = question.casefold()
     occurrences = []
     for document in documents:
-        stem = PurePath(document["name"]).stem.casefold()
-        if len(stem) >= 5:
-            occurrences.extend(
-                (match.start(), match.end(), document["id"])
-                for match in re.finditer(rf"(?<!\w){re.escape(stem)}(?!\w)", phrasing)
-            )
+        name = PurePath(document["name"].casefold())
+        pattern = rf"(?<!\w){re.escape(name.stem)}(?!\w)(?:(?P<extension>{DOCUMENT_EXTENSIONS})(?!\w))?"
+        for match in re.finditer(pattern, phrasing):
+            extension = match["extension"]
+            if extension is None and len(name.stem) < 5:
+                continue
+            # Retain the span of a missing filename to prevent falling back to a different format.
+            document_id = document["id"] if extension in (None, name.suffix) else None
+            occurrences.append((*match.span(), extension is not None, document_id))
     matches = dict.fromkeys(
-        document_id for start, end, document_id in occurrences
-        if not any(
-            other_start <= start and other_end >= end and other_end - other_start > end - start
-            for other_start, other_end, _ in occurrences
+        document_id for start, end, explicit, document_id in occurrences
+        if document_id is not None and not any(
+            other_start <= start and other_end >= end
+            and (other_end - other_start > end - start or (other_explicit and not explicit))
+            for other_start, other_end, other_explicit, _ in occurrences
         )
     )
-    return list(matches) or None
+    return list(matches) if occurrences else None
 
 
 def numbered_sources(

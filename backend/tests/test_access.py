@@ -49,6 +49,38 @@ def test_network_mode_requires_auth_and_uses_configured_origin(tmp_path, monkeyp
         AccessPolicy(create_app(tmp_path), public_origin="https://konturai.example", password="")
 
 
+@pytest.mark.parametrize("through_gateway", [True, False])
+def test_failed_logins_are_limited_by_trusted_client_address(tmp_path, monkeypatch, through_gateway):
+    secret = tmp_path / "password"
+    secret.write_text("test password\n")
+    monkeypatch.setenv("KONTURAI_PASSWORD_FILE", str(secret))
+    monkeypatch.setenv("KONTURAI_PUBLIC_ORIGIN", "https://konturai.example")
+    monkeypatch.setenv("KONTURAI_LOCAL_GATEWAY", "127.0.0.2")
+    monkeypatch.setattr("konturai.access.MAX_LOGIN_FAILURES", 2)
+    clock = 100.0
+    monkeypatch.setattr("konturai.access.monotonic", lambda: clock)
+
+    base_url = "http://konturai.example" if through_gateway else "https://konturai.example"
+    peer = "127.0.0.2" if through_gateway else "192.0.2.7"
+    headers = {"X-Forwarded-Proto": "https", "X-Real-IP": "192.0.2.7"}
+    valid = ("konturai", "test password")
+    invalid = ("konturai", "invalid")
+    with TestClient(create_app(tmp_path), base_url=base_url, client=(peer, 51000)) as client:
+        assert client.get("/api/documents", headers=headers, auth=invalid).status_code == 401
+        assert client.get("/api/documents", headers=headers, auth=valid).status_code == 200
+        assert client.get("/api/documents", headers=headers, auth=invalid).status_code == 401
+
+        limited = client.get("/api/documents", headers=headers, auth=valid)
+        assert limited.status_code == 429
+        assert limited.headers["Retry-After"] == "60"
+        assert client.get("/api/health", headers=headers).status_code == 200
+        other = client.get("/api/documents", headers={**headers, "X-Real-IP": "192.0.2.8"}, auth=valid)
+        assert other.status_code == (200 if through_gateway else 429)
+
+        clock += 60
+        assert client.get("/api/documents", headers=headers, auth=valid).status_code == 200
+
+
 def test_body_and_multipart_limits(tmp_path, monkeypatch):
     def unexpected_upload(*args):
         pytest.fail("The server reached upload handling before rejecting the request")
