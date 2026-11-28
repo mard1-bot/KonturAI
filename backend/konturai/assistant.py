@@ -66,6 +66,10 @@ class Ollama:
                 raise ModelError("Ollama недоступна или модель эмбеддингов не загружена.") from error
 
     def generate(self, prompt: str) -> Generator[str, None, Answer]:
+        schema = Answer.model_json_schema()
+        # Ollama 0.13.5 turns maxLength into a grammar repetition capped at 2000.
+        # Keep the answer length bound in Answer.model_validate_json after generation.
+        del schema["properties"]["answer"]["maxLength"]
         body = {
             "model": self.chat_model,
             "messages": [
@@ -82,7 +86,7 @@ class Ollama:
                 )},
                 {"role": "user", "content": prompt},
             ],
-            "format": Answer.model_json_schema(),
+            "format": schema,
             "think": False,
             "stream": True,
             "options": {"num_ctx": 4096, "num_predict": 512, "temperature": 0},
