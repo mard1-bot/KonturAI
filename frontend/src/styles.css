@@ -116,11 +116,11 @@ kbd { flex: none; padding: 1px 5px; border-radius: 4px; box-shadow: inset 0 0 0 
 .chat-canvas { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .transcript { flex: 1; min-height: 0; overflow: auto; padding: 22px var(--act-gutter) 28px; }
 .thread { max-width: var(--act-thread); margin: 0 auto; }
-.ask { margin: 8px 0 22px; font-size: 20px; font-weight: 700; line-height: 1.34; letter-spacing: -.012em; overflow-wrap: anywhere; white-space: pre-wrap; }
+.ask, .reply-text { font-size: 20px; line-height: 1.34; letter-spacing: -.012em; overflow-wrap: anywhere; white-space: pre-wrap; }
+.ask { margin: 8px 0 22px; font-weight: 700; }
 .chat-reply + .chat-question, .chat-question + .chat-question { margin-top: 34px; padding-top: 26px; border-top: 1px dashed var(--act-rule); }
 .chat-reply { padding-top: 16px; border-top: 1px solid color-mix(in srgb, var(--act-ink) 85%, transparent); }
-.chat-reply h3 { margin: 6px 0 10px; font-size: 34px; font-weight: 700; line-height: 1.1; letter-spacing: -.028em; }
-.reply-text { color: var(--act-muted); line-height: 1.62; white-space: pre-wrap; overflow-wrap: anywhere; }
+.reply-text { margin-top: 8px; }
 .answer-exports { display: flex; flex-wrap: wrap; align-items: center; gap: 9px 16px; margin-top: 15px; }
 .answer-exports [aria-pressed='true'] { color: var(--act-accent); }
 .chat-progress { display: flex; align-items: center; gap: 8px; color: var(--act-faint); }
@@ -283,8 +283,8 @@ kbd { flex: none; padding: 1px 5px; border-radius: 4px; box-shadow: inset 0 0 0 
   .sidebar-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sidebar-tools .nav-link { display: flex; gap: 6px; padding: 5px; width: 100%; min-height: 36px; font-size: 11px; }
   .sidebar-tools span { display: inline; }
-  .ask { font-size: 17px; }
-  .chat-reply h3, .page-heading h1 { font-size: 27px; }
+  .ask, .reply-text { font-size: 17px; }
+  .page-heading h1 { font-size: 27px; }
   .composer-send, .sidebar-toggle, .sources-toggle { width: 36px; height: 36px; }
   .composer-library { min-height: 44px; }
   .chat-canvas-welcome .composer-send { width: 44px; height: 44px; }

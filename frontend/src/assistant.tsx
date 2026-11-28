@@ -251,8 +251,7 @@ export function Chat({ initialId, onConversation, onHistoryChange, onSource, onL
               </article>
             ) : (
               <article className="chat-reply" key={item.id}>
-                <p className="cap">Ответ</p>
-                <h3>КонтурAI</h3>
+                <h3 className="cap">Ответ КонтурAI</h3>
                 <p className="reply-text">{item.text}</p>
                 {conversation && (
                   <div className="answer-exports" role="group" aria-label="Действия с ответом">
