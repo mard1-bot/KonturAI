@@ -10,9 +10,10 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 
-from .assistant import ModelError, Ollama, compose_prompt, verified_sources
+from .assistant import ModelError, Ollama, generate_within_context, verified_sources
 from .exports import MEDIA_TYPES, ExportSource, PdfFontError, render_docx, render_pdf
-from .workspace import cache_sources, event, now
+from .retrieval import LibrarySearch
+from .workspace import event, now
 
 logger = logging.getLogger("uvicorn.error")
 MAX_REPORTS = 100
@@ -72,7 +73,9 @@ class GenerationRequest(BaseModel):
     revision: int = Field(ge=0)
 
 
-def report_router(connect: Callable[[], sqlite3.Connection], runtime: Ollama, count_error: Callable[[], None]) -> APIRouter:
+def report_router(
+    connect: Callable[[], sqlite3.Connection], runtime: Ollama, search: LibrarySearch, count_error: Callable[[], None],
+) -> APIRouter:
     router = APIRouter(prefix="/api/reports")
 
     def get_report(connection, report_id):
@@ -184,26 +187,26 @@ def report_router(connect: Callable[[], sqlite3.Connection], runtime: Ollama, co
             yield event("progress", text="Ищем подтверждения в выбранных документах…")
             try:
                 context = f'{report["title"]}\n{section["focus"]}'
-                candidates = cache_sources(
-                    connect, runtime, context, document_ids=report["document_ids"], diversify=True,
+                candidates = search.search(
+                    context, document_ids=report["document_ids"], diversify=True,
                 )
                 if not candidates:
                     yield event("error", text="В выбранных документах не найдено материала для раздела.")
                     return
-                prompt = compose_prompt(
+                generator = generate_within_context(
+                    runtime,
                     f'Подготовь один короткий раздел отчёта «{report["title"]}». '
                     f'Раздел «{section["title"]}». {section["focus"]} '
                     'Верни текст раздела без повторения его названия.', [], [], candidates,
                 )
-                generator = runtime.generate(prompt)
                 try:
                     while True:
                         yield event("progress", text=next(generator))
                 except StopIteration as end:
-                    answer = end.value
+                    answer, supplied_sources = end.value
                 finally:
                     generator.close()
-                sources = verified_sources(answer, candidates)
+                sources = verified_sources(answer, supplied_sources)
                 if not answer.answer.strip() or not sources:
                     yield event("error", text="Модель не привела подтверждающую цитату для раздела.")
                     return

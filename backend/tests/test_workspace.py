@@ -55,7 +55,7 @@ def test_grounded_chat_caches_embeddings_and_persists_messages(tmp_path):
         assert answer["text"] == "Заявку согласуют за два дня."
         assert answer["sources"] == [{
             "document_id": document["id"], "name": "Регламент.txt",
-            "label": "Текст документа", "text": "Срок согласования заявки — два дня.",
+            "label": "Фрагмент 1", "section_index": 0, "text": "Срок согласования заявки — два дня.",
             "quote": "Срок согласования заявки — два дня.",
         }]
         assert runtime.prompts[0]["память"] == ["Ответы без вступления"]
@@ -255,7 +255,7 @@ def test_question_about_numbered_clause_reaches_evidence_past_first_chunk(tmp_pa
         path = f"/api/conversations/{conversation['id']}"
         reply = ask(client, path, "Какой размер шрифта установлен согласно пункту 6.1.1?")[-1]["messages"][1]
         assert reply["text"] == "Шрифт должен быть не менее 12 пт."
-        assert reply["sources"][0]["label"] == "Текст документа · п. 6.1.1"
+        assert reply["sources"][0]["label"] == "Фрагмент 1 · п. 6.1.1"
         assert evidence in reply["sources"][0]["text"]
         assert not runtime.batches
 
@@ -269,11 +269,11 @@ def test_numbered_clause_can_continue_on_next_pdf_page():
         {"label": "Страница 12", "text": "Другой текст\n6.1.3 Конец"},
     ]
     assert list(clause_chunks(sections, "6.1.1")) == [
-        {"label": "Страница 10", "text": "6.1.1 Начало пункта"},
-        {"label": "Страница 11", "text": "Продолжение пункта"},
+        {"label": "Страница 10", "text": "6.1.1 Начало пункта", "section_index": 0},
+        {"label": "Страница 11", "text": "Продолжение пункта", "section_index": 1},
     ]
     assert list(clause_chunks([sections[0], sections[2]], "6.1.1")) == [
-        {"label": "Страница 10", "text": "6.1.1 Начало пункта"},
+        {"label": "Страница 10", "text": "6.1.1 Начало пункта", "section_index": 0},
     ]
 
 
@@ -295,7 +295,7 @@ def test_numbered_bound_has_verbatim_fallback_if_model_declines(tmp_path):
 
         result = ask(client, path, "Какой минимальный размер шрифта указан в пункте 6.1.1?")[-1]["messages"][1]
         assert result["text"] == "В пункте 6.1.1 указано: «Размер шрифта — не менее 12 пт»."
-        assert result["sources"][0]["label"] == "Текст документа · п. 6.1.1"
+        assert result["sources"][0]["label"] == "Фрагмент 1 · п. 6.1.1"
         assert result["sources"][0]["text"] == f"6.1.1 {evidence}"
         assert len(runtime.prompts) == 1
 
@@ -313,3 +313,38 @@ def test_numbered_bound_ignores_conflicting_values_and_incomplete_units():
     assert quoted_clause_bound(question, [first, second]) is None
     compound = {"clause": "3.1.2", "text": "Плотность материала — не более 5 г/см³."}
     assert quoted_clause_bound(question, [compound]) is None
+
+
+def test_faiss_index_is_reused_until_library_or_embedding_digest_changes(tmp_path, monkeypatch):
+    from konturai import retrieval
+
+    class ChangingModel(ModelFixture):
+        digest = "first"
+
+        def embedding_key(self):
+            return self.digest
+
+    model = ChangingModel()
+    index_class = retrieval.VectorIndex
+    builds = []
+
+    def index(vectors):
+        builds.append(len(vectors))
+        return index_class(vectors)
+
+    monkeypatch.setattr(retrieval, "VectorIndex", index)
+    with TestClient(create_app(tmp_path, runtime=model), base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+        created = client.post("/api/conversations").raise_for_status().json()
+        path = f'/api/conversations/{created["id"]}'
+        client.post("/api/documents", files={"file": ("Основной.txt", "Срок согласования заявки — два дня.".encode())}).raise_for_status()
+        question = "Каков срок согласования заявки?"
+        ask(client, path, question)
+        ask(client, path, question)
+        assert builds == [1]
+        second = client.post("/api/documents", files={"file": ("Запасной.txt", "Другая заявка.".encode())}).raise_for_status().json()
+        ask(client, path, question)
+        client.delete(f'/api/documents/{second["id"]}').raise_for_status()
+        ask(client, path, question)
+        model.digest = "second"
+        ask(client, path, question)
+        assert builds == [1, 2, 1, 1]

@@ -23,7 +23,7 @@ def test_document_lifecycle_survives_restart(tmp_path):
         assert response.status_code == 201
         document = response.json()
         assert document["name"] == "Регламент.txt"
-        assert document["sections"] == [{"label": "Текст документа", "text": original.decode()}]
+        assert document["sections"] == [{"label": "Фрагмент 1", "text": original.decode()}]
 
     with TestClient(create_app(tmp_path), base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
         path = f"/api/documents/{document['id']}"
@@ -159,3 +159,21 @@ def test_upload_worker_recovers_queued_job_and_reports_errors(tmp_path):
         assert len(client.get("/api/documents").json()) == 1
     with sqlite3.connect(tmp_path / "konturai.sqlite3") as connection:
         assert connection.execute("SELECT COUNT(*) FROM uploads WHERE original IS NOT NULL").fetchone() == (0,)
+
+
+def test_docx_sections_retain_headings_and_legacy_txt_gets_numbered_fragments(client):
+    from konturai.extraction import preview_sections
+
+    document = Document()
+    document.add_heading("Требования", level=1)
+    document.add_paragraph("Срок проверки — два дня.")
+    document.add_heading("Подтверждение", level=2)
+    document.add_paragraph("Протокол подписывает инженер.")
+    content = BytesIO()
+    document.save(content)
+    response = client.post("/api/documents", files={"file": ("Порядок.docx", content.getvalue())})
+    sections = response.raise_for_status().json()["sections"]
+    assert [section["label"] for section in sections] == ["Раздел «Требования»", "Раздел «Подтверждение»"]
+    legacy = preview_sections([{"label": "Текст документа", "text": "Первая часть. " * 120 + "\n\nВторая часть."}])
+    assert [section["label"] for section in legacy] == ["Фрагмент 1", "Фрагмент 2"]
+    assert legacy[-1]["text"].endswith("Вторая часть.")

@@ -4,7 +4,7 @@ import { ArrowRight, ArrowUp, ArrowUpRight, Brain, Check, Files, MessageSquareTe
 import { jsonBody, message, request, streamRequest } from './api'
 import { ConsolePane, KonturMark } from './console'
 
-type Source = { document_id: string; name: string; label: string; text: string; quote?: string }
+import type { Source } from './sources'
 type Message = { id: number; role: 'user' | 'assistant'; text: string; sources: Source[] }
 type Conversation = { id: string; title: string; updated_at: string }
 type MemoryEntry = { id: string; text: string; updated_at: string }
@@ -94,7 +94,7 @@ function SourcesPanel({ reply, drawer, onClose, onSource }: {
   reply?: Message
   drawer: boolean
   onClose: () => void
-  onSource: (id: string) => void
+  onSource: (source: Source) => void
 }) {
   const [index, setIndex] = useState(0)
   const sources = reply?.sources ?? []
@@ -123,7 +123,7 @@ function SourcesPanel({ reply, drawer, onClose, onSource }: {
           </div>
           <div className="source-caption">
             <span className="cap">Документ</span>
-            <button className="mono-link" type="button" onClick={() => onSource(source.document_id)}>Открыть <ArrowUpRight size={13} aria-hidden="true" /></button>
+            <button className="mono-link" type="button" onClick={() => onSource(source)}>Открыть <ArrowUpRight size={13} aria-hidden="true" /></button>
           </div>
           <section className="source-detail" aria-label="Выбранная цитата" aria-live="polite">
             <h3>{source.name}</h3>
@@ -152,7 +152,7 @@ export function Chat({ initialId, onConversation, onHistoryChange, onSource, onL
   initialId?: string
   onConversation: (id?: string) => void
   onHistoryChange: () => void
-  onSource: (id: string) => void
+  onSource: (source: Source) => void
   onLibrary: () => void
   sourcesOpen: boolean
   sourceDrawer: boolean

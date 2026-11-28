@@ -5,6 +5,8 @@ import { Chat, History, Memory, RecentConversations, useConversations } from './
 import { message, request } from './api'
 import { Connection } from './connection'
 import { Reports } from './reports'
+import { locateSource } from './sources'
+import type { Source, TextSection } from './sources'
 import { ConsolePane, KonturMark, inspectorDrawer, sidebarDrawer, useMedia } from './console'
 import {
   ArrowDownToLine, ArrowUpRight, Brain, Check, ClipboardList, CloudUpload, FileSearch, FileText, Files, History as HistoryIcon,
@@ -22,7 +24,7 @@ type DocumentSummary = {
 }
 
 type DocumentDetail = DocumentSummary & {
-  sections: { label: string; text: string }[]
+  sections: TextSection[]
 }
 
 type UploadStatus = {
@@ -41,13 +43,15 @@ function formatSize(bytes: number) {
   return `${bytes} Б`
 }
 
-function DocumentLibrary({ initialId }: { initialId?: string }) {
+function DocumentLibrary({ source }: { source?: Source }) {
   const input = useRef<HTMLInputElement>(null)
   const dragDepth = useRef(0)
   const preview = useRef<HTMLElement>(null)
+  const citationSection = useRef<HTMLElement>(null)
+  const citationMark = useRef<HTMLElement>(null)
   const uploadRequest = useRef<AbortController>(null)
   const [documents, setDocuments] = useState<DocumentSummary[]>([])
-  const [selectedId, setSelectedId] = useState<string | undefined>(initialId)
+  const [selectedId, setSelectedId] = useState<string | undefined>(source?.document_id)
   const [detail, setDetail] = useState<DocumentDetail>()
   const [filter, setFilter] = useState('')
   const [dragging, setDragging] = useState(false)
@@ -59,6 +63,16 @@ function DocumentLibrary({ initialId }: { initialId?: string }) {
   const [listError, setListError] = useState('')
   const [detailError, setDetailError] = useState('')
   const [notice, setNotice] = useState<{ text: string; error?: boolean }>()
+
+  const citation = detail && source && detail.id === source.document_id ? locateSource(detail.sections, source) : undefined
+  const citationIndex = citation?.index
+
+  useEffect(() => {
+    if (citationIndex === undefined || !citationSection.current) return
+    citationSection.current.focus({ preventScroll: true })
+    const nearest = citationMark.current ?? citationSection.current
+    nearest.scrollIntoView({ block: 'center', inline: 'nearest' })
+  }, [citationIndex, detail])
 
   useEffect(() => () => uploadRequest.current?.abort(), [])
 
@@ -81,10 +95,11 @@ function DocumentLibrary({ initialId }: { initialId?: string }) {
   }, [selectedId])
 
   useEffect(() => {
-    if (selectedId && window.matchMedia(inspectorDrawer).matches) {
+    const openingPreview = selectedId !== source?.document_id || (detail && citationIndex === undefined)
+    if (selectedId && openingPreview && window.matchMedia(inspectorDrawer).matches) {
       preview.current?.scrollIntoView({ block: 'start' })
     }
-  }, [selectedId])
+  }, [selectedId, source, detail, citationIndex])
 
   function select(id: string | undefined) {
     if (id === selectedId) return
@@ -260,7 +275,10 @@ function DocumentLibrary({ initialId }: { initialId?: string }) {
         </section>
       </div>
       <section className="preview" ref={preview} aria-labelledby="preview-title">
-        <div className="panel-header"><h2 className="cap" id="preview-title">Предпросмотр</h2></div>
+        <div className={`panel-header${citationIndex === undefined ? '' : ' preview-location'}`}>
+          <h2 className="cap" id="preview-title">Предпросмотр</h2>
+          {citationIndex !== undefined && detail && <span className="cap">Цитата · {detail.sections[citationIndex].label}</span>}
+        </div>
         {!selectedId ? (
           <div className="panel-empty">
             <span className="empty-icon"><FileSearch size={24} aria-hidden="true" /></span>
@@ -284,12 +302,17 @@ function DocumentLibrary({ initialId }: { initialId?: string }) {
               </div>
               {detail.skipped_pages > 0 && <p className="page-note">Страниц без извлечённого текста: {detail.skipped_pages}.</p>}
               <div className="sections">
-                {detail.sections.map((section, index) => (
-                  <article className="text-section" key={index}>
+                {detail.sections.map((section, index) => {
+                  const isCitation = index === citationIndex
+                  const match = isCitation ? citation?.match : null
+                  return <article className={`text-section${isCitation ? ' cited-section' : ''}`} key={index}
+                    ref={isCitation ? citationSection : undefined} tabIndex={isCitation ? -1 : undefined}
+                    aria-label={isCitation ? section.label : undefined}>
                     <h4>{section.label}</h4>
-                    <p>{section.text}</p>
+                    <p>{match ? <>{section.text.slice(0, match.index)}<mark ref={citationMark}>{match[0]}</mark>
+                      {section.text.slice(match.index + match[0].length)}</> : section.text}</p>
                   </article>
-                ))}
+                })}
               </div>
             </div>
           )}
@@ -320,7 +343,7 @@ function App() {
   const [page, setPage] = useState<Page>('chat')
   const [conversation, setConversation] = useState<string>()
   const [chatRevision, setChatRevision] = useState(0)
-  const [documentId, setDocumentId] = useState<string>()
+  const [documentSource, setDocumentSource] = useState<Source>()
   const [theme, setTheme] = useState(initialTheme)
   const [desktopSidebar, setDesktopSidebar] = useState(true)
   const [mobileSidebar, setMobileSidebar] = useState(false)
@@ -383,11 +406,16 @@ function App() {
   }
 
   function navigate(next: Page) {
-    if (next === 'documents') setDocumentId(undefined)
+    if (next === 'documents') setDocumentSource(undefined)
     if (next === 'history') history.reload()
     if (sidebarIsDrawer) closeSidebar()
     setMobileSources(false)
     setPage(next)
+  }
+
+  function openDocumentSource(source: Source) {
+    navigate('documents')
+    setDocumentSource(source)
   }
 
   function openConversation(id?: string) {
@@ -456,17 +484,14 @@ function App() {
         </ConsolePane>}
         <main className={`workspace${page === 'chat' || page === 'documents' ? ' workspace-flush' : ''}`}>
           {page === 'chat' && <Chat key={chatRevision} initialId={conversation} onConversation={setConversation}
-            onHistoryChange={history.reload} onLibrary={() => navigate('documents')} onSource={id => {
-              navigate('documents')
-              setDocumentId(id)
-            }} sourcesOpen={sourcesOpen && Boolean(conversation)} sourceDrawer={sourcesAreDrawer}
+            onHistoryChange={history.reload} onLibrary={() => navigate('documents')} onSource={openDocumentSource} sourcesOpen={sourcesOpen && Boolean(conversation)} sourceDrawer={sourcesAreDrawer}
             onOpenSources={openSources} onCloseSources={closeSources} />}
-          {page === 'documents' && <DocumentLibrary initialId={documentId} key={documentId ?? 'library'} />}
+          {page === 'documents' && <DocumentLibrary source={documentSource} key={documentSource?.document_id ?? 'library'} />}
           {page === 'history' && <History history={history} onOpen={openConversation} onDelete={id => {
             if (id === conversation) setConversation(undefined)
           }} />}
           {page === 'memory' && <Memory />}
-          {page === 'reports' && <Reports onLibrary={() => navigate('documents')} />}
+          {page === 'reports' && <Reports onLibrary={() => navigate('documents')} onSource={openDocumentSource} />}
           {page === 'connection' && <Connection />}
         </main>
       </div>

@@ -11,13 +11,14 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .access import LOCAL_HOSTS, AccessPolicy, parse_origin, read_password
-from .assistant import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL, Ollama
+from .assistant import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL, ModelError, Ollama
 from .maintenance import workspace_lock
 from .monitoring import MonitorRequests, ServiceMetrics
 from .rate_limits import WorkspaceRateLimits
 from .reports import REPORT_SCHEMA, report_router
+from .retrieval import LibrarySearch
 from .workspace import WORKSPACE_SCHEMA, workspace_router
-from .extraction import DocumentError, MEDIA_TYPES
+from .extraction import DocumentError, MEDIA_TYPES, preview_sections
 from .uploads import UPLOAD_SCHEMA, UploadQueue, extract_limited, read_upload, save_document
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -61,6 +62,7 @@ def create_app(
 
     uploads = UploadQueue(connect)
     metrics = ServiceMetrics()
+    search = LibrarySearch(connect, engine)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -88,8 +90,8 @@ def create_app(
         password=password,
         local_gateway=os.getenv("KONTURAI_LOCAL_GATEWAY", ""),
     )
-    app.include_router(workspace_router(connect, engine, metrics.generation_failed))
-    app.include_router(report_router(connect, engine, metrics.generation_failed))
+    app.include_router(workspace_router(connect, engine, search, metrics.generation_failed))
+    app.include_router(report_router(connect, engine, search, metrics.generation_failed))
 
     @app.get("/api/health")
     def health():
@@ -113,6 +115,16 @@ def create_app(
             "chat_model": getattr(engine, "chat_model", DEFAULT_CHAT_MODEL),
             "embedding_model": getattr(engine, "embedding_model", DEFAULT_EMBED_MODEL),
         }
+
+    @app.get("/api/model-versions")
+    def model_versions():
+        if not isinstance(engine, Ollama):
+            raise HTTPException(status_code=503, detail="Дайджесты доступны при подключении к Ollama.")
+        try:
+            versions = engine.model_versions()
+        except ModelError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+        return Response(json.dumps(versions), media_type="application/json", headers={"Cache-Control": "no-store"})
 
     @app.get("/api/documents")
     def list_documents():
@@ -159,7 +171,7 @@ def create_app(
             ).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="Документ не найден.")
-        return {**dict(row), "sections": json.loads(row["sections"])}
+        return {**dict(row), "sections": preview_sections(json.loads(row["sections"]))}
 
     @app.get("/api/documents/{document_id}/download")
     def download_document(document_id: str):

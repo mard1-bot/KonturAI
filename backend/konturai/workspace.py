@@ -14,10 +14,12 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, StringConstraints
 
 from .assistant import (
-    UNCERTAIN, ModelError, Ollama, chunks, clause_chunks, clause_reference, clause_relevance,
-    compose_prompt, find_sources, quoted_clause_bound, verified_sources,
+    UNCERTAIN, ModelError, Ollama, clause_chunks, clause_reference, clause_relevance,
+    generate_within_context, quoted_clause_bound, verified_sources,
 )
 from .exports import MEDIA_TYPES, ExportSource, PdfFontError, render_docx, render_pdf
+from .extraction import preview_sections
+from .retrieval import LibrarySearch
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -110,65 +112,14 @@ def numbered_sources(
     matches = [
         {**fragment, "document_id": document["id"], "name": document["name"], "clause": clause}
         for document in rows
-        for fragment in clause_chunks(json.loads(document["sections"]), clause)
+        for fragment in clause_chunks(preview_sections(json.loads(document["sections"])), clause)
     ]
     matches.sort(key=lambda source: clause_relevance(question, source), reverse=True)
     return matches[:4]
 
 
-def cache_sources(
-    connect: Callable[[], sqlite3.Connection], runtime: Ollama, question: str, *,
-    document_ids: list[str] | None = None, diversify: bool = False,
-) -> list[dict]:
-    selection = json.dumps(document_ids) if document_ids is not None else None
-    with closing(connect()) as connection:
-        if connection.execute(
-            "SELECT 1 FROM documents WHERE ? IS NULL OR id IN (SELECT value FROM json_each(?)) LIMIT 1",
-            (selection, selection),
-        ).fetchone() is None:
-            return []
-    model_key = runtime.embedding_key()
-    with closing(connect()) as connection:
-        documents = connection.execute(
-            """SELECT d.id, d.name, d.sections, e.payload FROM documents AS d
-            LEFT JOIN document_embeddings AS e ON d.id = e.document_id AND e.model = ?
-            WHERE ? IS NULL OR d.id IN (SELECT value FROM json_each(?))
-            ORDER BY d.created_at, d.id""",
-            (model_key, selection, selection),
-        ).fetchall()
-    items = []
-    vectors = []
-    for document in documents:
-        if document["payload"]:
-            data = json.loads(document["payload"])
-        else:
-            fragments = list(chunks(json.loads(document["sections"])))
-            embeddings = []
-            for start in range(0, len(fragments), 16):
-                embeddings.extend(runtime.embed([item["text"] for item in fragments[start:start + 16]]))
-            data = {"fragments": fragments, "vectors": embeddings}
-            with closing(connect()) as connection, connection:
-                connection.execute(
-                    """INSERT OR REPLACE INTO document_embeddings (document_id, model, payload)
-                    SELECT id, ?, ? FROM documents WHERE id = ?""",
-                    (model_key, json.dumps(data, ensure_ascii=False), document["id"]),
-                )
-
-        items.extend(
-            {**fragment, "document_id": document["id"], "name": document["name"]}
-            for fragment in data["fragments"]
-        )
-        vectors.extend(data["vectors"])
-    if not vectors:
-        return []
-
-    query, = runtime.embed([question])
-    groups = [item["document_id"] for item in items] if diversify else None
-    return [items[index] for index in find_sources(vectors, query, runtime.min_score, document_ids=groups)]
-
-
 def workspace_router(
-    connect: Callable[[], sqlite3.Connection], runtime: Ollama, count_error: Callable[[], None],
+    connect: Callable[[], sqlite3.Connection], runtime: Ollama, search: LibrarySearch, count_error: Callable[[], None],
 ) -> APIRouter:
     router = APIRouter(prefix="/api")
 
@@ -277,23 +228,23 @@ def workspace_router(
                     if previous is not None:
                         search_question = f"{question.text}\n{previous['text'][:300]}"
                 document_ids = named_documents(connect, question.text)
-                sources = numbered_sources(connect, question.text, document_ids) or cache_sources(
-                    connect, runtime, search_question, document_ids=document_ids,
+                sources = numbered_sources(connect, question.text, document_ids) or search.search(
+                    search_question, document_ids=document_ids,
                 )
                 selected = []
                 answer = UNCERTAIN
                 outcome = "no_sources"
                 if sources:
                     outcome = "no_verified_quote"
-                    generator = runtime.generate(compose_prompt(question.text, history, memory, sources))
+                    generator = generate_within_context(runtime, question.text, history, memory, sources)
                     while True:
                         try:
                             yield event("progress", text=next(generator))
                         except StopIteration as result:
-                            response = result.value
+                            response, supplied_sources = result.value
                             break
                     if response.answer.strip():
-                        selected = verified_sources(response, sources)
+                        selected = verified_sources(response, supplied_sources)
                         if selected:
                             answer = response.answer.strip()
                             outcome = "model_quote"

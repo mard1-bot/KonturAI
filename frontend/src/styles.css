@@ -275,7 +275,7 @@ kbd { flex: none; padding: 1px 5px; border-radius: 4px; box-shadow: inset 0 0 0 
 @media (width < 1000px) {
   .documents-layout { display: block; overflow: auto; }
   .document-library { overflow: visible; padding-bottom: 25px; }
-  .preview { border-left: 0; border-top: 1px solid var(--act-rule); }
+  .preview { overflow: visible; border-left: 0; border-top: 1px solid var(--act-rule); }
 }
 @media (width < 720px) {
   .topbar { padding: 0 9px; }
@@ -325,3 +325,9 @@ kbd { flex: none; padding: 1px 5px; border-radius: 4px; box-shadow: inset 0 0 0 
 .report-sources blockquote { margin-top: 8px; border-left: 2px solid var(--act-accent); padding-left: 8px; overflow-wrap: anywhere; }
 .report-sources p { white-space: pre-wrap; }
 @media (width < 760px) { .reports-layout { grid-template-columns: minmax(0, 1fr); gap: 15px; } .report-list { max-height: 190px; } }
+
+.cited-section h4 { color: var(--act-accent); }
+.cited-section mark { color: var(--act-ink); background: var(--act-node); scroll-margin-block: 14px; }
+.preview-location { position: sticky; z-index: 1; top: 0; background: var(--act-surface); border-bottom: 1px solid var(--act-rule); }
+.preview-location span { color: var(--act-accent); overflow-wrap: anywhere; }
+.report-sources .mono-link { margin-top: 5px; }

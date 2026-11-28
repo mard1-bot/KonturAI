@@ -94,8 +94,14 @@ def ask(base: str, question: str) -> dict:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:8765")
+    parser.add_argument("--revision", help="SHA проверяемой сборки для записи вместе с дайджестами моделей")
     args = parser.parse_args()
     base = args.url.rstrip("/")
+    if args.revision:
+        models = read(base, "/api/model-versions")
+        if any(models[role]["status"] != "ready" for role in ("chat", "embedding")):
+            parser.error("Для фиксированного прогона Ollama должна видеть обе модели нужной версии.")
+        print(json.dumps({"revision": args.revision, "models": models}, ensure_ascii=False), flush=True)
     if read(base, "/api/documents") or read(base, "/api/memory"):
         parser.error("Для оценки используйте отдельный экземпляр с пустой библиотекой и памятью.")
 

@@ -119,8 +119,16 @@ def main() -> int:
     parser.add_argument("--font", default=DEFAULT_FONT)
     parser.add_argument("--gost", type=Path, help="Путь к экземпляру ГОСТ 7.32-2017 из испытания")
     parser.add_argument("--output", type=Path, help="JSON с вопросами, ответами и точными цитатами для сверки")
+    parser.add_argument("--revision", help="SHA проверяемой сборки для записи вместе с дайджестами моделей")
     args = parser.parse_args()
+    provenance = None
     with TemporaryDirectory() as directory, httpx2.Client(base_url=args.url, trust_env=False, timeout=360) as client:
+        if args.revision:
+            models = client.get("/api/model-versions").raise_for_status().json()
+            if any(models[role]["status"] != "ready" for role in ("chat", "embedding")):
+                parser.error("Для фиксированного прогона Ollama должна видеть обе модели нужной версии.")
+            provenance = {"revision": args.revision, "models": models}
+            print(json.dumps(provenance, ensure_ascii=False), flush=True)
         if client.get("/api/documents").raise_for_status().json() or client.get("/api/memory").raise_for_status().json():
             parser.error("Для проверки возьмите отдельный экземпляр с пустой библиотекой и памятью.")
         checks = corpora(Path(directory), args.font, args.gost)
@@ -149,7 +157,8 @@ def main() -> int:
             for document_id in uploaded.values():
                 client.delete(f"/api/documents/{document_id}").raise_for_status()
     if args.output:
-        args.output.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+        output = {**provenance, "checks": results} if provenance else results
+        args.output.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"Совпадение с эталоном: {sum(item['passed'] for item in results)}/{len(results)}.")
     return 0 if all(item["passed"] for item in results) else 1
 

@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { ClipboardList, Plus, Trash2 } from 'lucide-react'
 import { jsonBody, message, request, streamRequest } from './api'
+import type { Source } from './sources'
 
 type Template = { id: string; label: string; sections: string[] }
 type LibraryDocument = { id: string; name: string }
 type ReportSummary = { id: string; title: string; template: string; updated_at: string }
-type Source = { document_id: string; name: string; label: string; text: string; quote?: string }
 type Section = { position: number; title: string; text: string; sources: Source[]; status: 'draft' | 'generated' | 'edited'; revision: number }
 type Report = ReportSummary & { document_ids: string[]; sections: Section[] }
 type ReportEvent = { type: 'progress' | 'error'; text: string } | { type: 'result'; section: Section }
@@ -14,7 +14,7 @@ type ReportEvent = { type: 'progress' | 'error'; text: string } | { type: 'resul
 const endpoint = '/api/reports'
 const statusLabel = { draft: 'Пустой', generated: 'Черновик', edited: 'Изменён вручную' }
 
-export function Reports({ onLibrary }: { onLibrary: () => void }) {
+export function Reports({ onLibrary, onSource }: { onLibrary: () => void; onSource: (source: Source) => void }) {
   const [templates, setTemplates] = useState<Template[]>([])
   const [documents, setDocuments] = useState<LibraryDocument[]>([])
   const [reports, setReports] = useState<ReportSummary[]>([])
@@ -207,6 +207,9 @@ export function Reports({ onLibrary }: { onLibrary: () => void }) {
             <summary>{section.status === 'edited' ? 'Источники первоначального черновика' : 'Источники раздела'}</summary>
             {section.sources.map((source, index) => <blockquote key={index}>
               <strong>{source.name} · {source.label}</strong><p>{source.quote ?? source.text}</p>
+              <button type="button" className="mono-link" disabled={busy} onClick={() => {
+                if (!dirty || window.confirm('Открыть источник и сбросить несохранённые правки?')) onSource(source)
+              }}>Открыть фрагмент</button>
             </blockquote>)}
           </details>}
         </article>)}

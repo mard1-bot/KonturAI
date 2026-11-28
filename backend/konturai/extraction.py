@@ -1,10 +1,11 @@
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from io import BytesIO
 from pathlib import PurePosixPath
 from zipfile import BadZipFile, ZipFile
 
 from docx import Document
 from docx.opc.exceptions import PackageNotFoundError
+from docx.oxml.ns import qn
 from docx.table import Table
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
@@ -14,6 +15,7 @@ from .ocr import OcrError, recognize_image, recognize_pages
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_TEXT_CHARS = 400_000
+PREVIEW_FRAGMENT_SIZE = 1600
 MEDIA_TYPES = {
     ".txt": "text/plain",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -34,6 +36,41 @@ class DocumentError(ValueError):
 class TextSection:
     label: str
     text: str
+
+
+def text_fragments(text: str) -> list[TextSection]:
+    sections = []
+    remaining = text.strip()
+    while remaining:
+        end = PREVIEW_FRAGMENT_SIZE
+        if len(remaining) > end:
+            for separator in ("\n\n", "\n", " "):
+                boundary = remaining.rfind(separator, end // 2, end)
+                if boundary >= 0:
+                    end = boundary + len(separator)
+                    break
+        sections.append(TextSection(f"Фрагмент {len(sections) + 1}", remaining[:end].strip()))
+        remaining = remaining[end:].lstrip()
+    return sections
+
+
+def preview_sections(sections: list[dict[str, str]]) -> list[dict[str, str]]:
+    # Workspaces created before section labels used one block for DOCX and TXT.
+    if len(sections) == 1 and sections[0]["label"] == "Текст документа":
+        return [asdict(section) for section in text_fragments(sections[0]["text"])]
+    return sections
+
+
+def is_heading(paragraph) -> bool:
+    style = paragraph.style
+    elements = (paragraph._p, style.element) if style is not None else (paragraph._p,)
+    for element in elements:
+        properties = element.find(qn("w:pPr"))
+        if properties is not None:
+            outline = properties.find(qn("w:outlineLvl"))
+            if outline is not None:
+                return outline.get(qn("w:val")) in {"0", "1", "2", "3", "4", "5", "6", "7", "8"}
+    return False
 
 
 def document_name(filename: str) -> tuple[str, str]:
@@ -58,7 +95,7 @@ def extract(content: bytes, extension: str) -> tuple[list[TextSection], int]:
             value = content.decode("utf-8-sig").strip()
             if "\0" in value:
                 raise DocumentError("Выберите текстовый файл в кодировке UTF-8.")
-            sections, skipped = [TextSection("Текст документа", value)] if value else [], 0
+            sections, skipped = text_fragments(value), 0
     except DocumentError:
         raise
     except OcrError as error:
@@ -117,11 +154,29 @@ def docx_sections(content: bytes) -> list[TextSection]:
         if sum(member.file_size for member in archive.infolist()) > 80 * 1024 * 1024:
             raise DocumentError("Распакованный DOCX слишком велик.")
     document = Document(BytesIO(content))
+    sections = []
     paragraphs = []
+    label = None
+
+    def flush():
+        text = "\n\n".join(paragraphs)
+        if not text:
+            return
+        if label is None:
+            sections.extend(text_fragments(text))
+        else:
+            sections.append(TextSection(label, text))
+        paragraphs.clear()
+
     for block in document.iter_inner_content():
         if isinstance(block, Table):
-            paragraphs.extend(" | ".join(cell.text for cell in row.cells).strip(" |") for row in block.rows)
-        else:
-            paragraphs.append(block.text.strip())
-    text = "\n\n".join(paragraph for paragraph in paragraphs if paragraph)
-    return [TextSection("Текст документа", text)] if text else []
+            for row in block.rows:
+                if text := " | ".join(cell.text for cell in row.cells).strip(" |"):
+                    paragraphs.append(text)
+        elif text := block.text.strip():
+            if is_heading(block):
+                flush()
+                label = f"Раздел «{' '.join(text.split())[:120]}»"
+            paragraphs.append(text)
+    flush()
+    return sections
