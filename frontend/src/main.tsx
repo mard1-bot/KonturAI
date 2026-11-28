@@ -4,9 +4,9 @@ import { createRoot } from 'react-dom/client'
 import { Chat, History, Memory, RecentConversations, useConversations } from './assistant'
 import { message, request } from './api'
 import { Connection } from './connection'
-import { ConsoleCrew, ConsolePane, inspectorDrawer, sidebarDrawer, useMedia } from './console'
+import { ConsolePane, inspectorDrawer, sidebarDrawer, useMedia } from './console'
 import {
-  ArrowDownToLine, Brain, Check, CloudUpload, FileSearch, FileText, Files, History as HistoryIcon,
+  ArrowDownToLine, ArrowUpRight, Brain, Check, CloudUpload, FileSearch, FileText, Files, History as HistoryIcon,
   MessageSquare, Moon, PanelLeft, PanelRight, Search, Settings2, Sun, Trash2, X,
 } from 'lucide-react'
 import './styles.css'
@@ -297,15 +297,14 @@ function DocumentLibrary({ initialId }: { initialId?: string }) {
   )
 }
 
-const navigation = [
+const sidebarTools = [
   { id: 'chat', label: 'Чат', icon: MessageSquare },
-  { id: 'documents', label: 'Документы', icon: Files },
   { id: 'history', label: 'История', icon: HistoryIcon },
   { id: 'memory', label: 'Память', icon: Brain },
   { id: 'connection', label: 'Подключение', icon: Settings2 },
 ] as const
 
-type Page = typeof navigation[number]['id']
+type Page = 'documents' | typeof sidebarTools[number]['id']
 
 function initialTheme() {
   try {
@@ -338,8 +337,10 @@ function App() {
   const history = useConversations()
 
   useEffect(() => {
-    document.documentElement.dataset.theme = theme
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#141e2c' : '#dbe5ed')
+    const root = document.documentElement
+    root.dataset.theme = theme
+    const surface = getComputedStyle(root).getPropertyValue('--act-surface').trim()
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', surface)
     try {
       localStorage.setItem('konturai-theme', theme)
     } catch {
@@ -406,7 +407,7 @@ function App() {
           <button className="brand" type="button" onClick={() => navigate('chat')} aria-label="КонтурAI — перейти к чату">
             <span className="brand-mark" aria-hidden="true"><span /><span /></span><b>КонтурAI</b>
           </button>
-          <span className="brand-page"><span aria-hidden="true">/</span> {navigation.find(item => item.id === page)?.label}</span>
+          <span className="brand-page"><span aria-hidden="true">/</span> {page === 'documents' ? 'Документы' : sidebarTools.find(item => item.id === page)?.label}</span>
         </div>
         <div className="workspace-bar-actions">
           <button className="workspace-host" type="button" onClick={() => navigate('connection')} title={window.location.host}>
@@ -435,14 +436,21 @@ function App() {
           {sidebarIsDrawer && <button type="button" className="icon-button drawer-close" aria-label="Закрыть боковую панель" onClick={closeSidebar}><X size={16} aria-hidden="true" /></button>}
           <RecentConversations history={history} selected={conversation} searchField={searchField} onOpen={openConversation} onNew={() => openConversation()} />
           <nav className="sidebar-nav" aria-label="Разделы">
-            {navigation.map(({ id, label, icon: Icon }) => (
-              <button key={id} className="icon-button nav-link" type="button" aria-current={page === id ? 'page' : undefined}
-                aria-label={label} title={label} onClick={() => navigate(id)}>
-                <Icon size={16} aria-hidden="true" /><span aria-hidden="true">{label}</span>
-              </button>
-            ))}
+            <div className="sidebar-tools">
+              {sidebarTools.map(({ id, label, icon: Icon }) => (
+                <button key={id} className="icon-button nav-link" type="button" aria-current={page === id ? 'page' : undefined}
+                  aria-label={label} title={label} onClick={() => navigate(id)}>
+                  <Icon size={16} aria-hidden="true" /><span aria-hidden="true">{label}</span>
+                </button>
+              ))}
+            </div>
+            <button className="nav-library" type="button" aria-current={page === 'documents' ? 'page' : undefined}
+              onClick={() => navigate('documents')}>
+              <span className="library-mark" aria-hidden="true"><Files size={19} /></span>
+              <span>Библиотека документов</span>
+              <ArrowUpRight size={15} aria-hidden="true" />
+            </button>
           </nav>
-          <ConsoleCrew />
         </ConsolePane>}
         <main className={`workspace${page === 'chat' || page === 'documents' ? ' workspace-flush' : ''}`}>
           {page === 'chat' && <Chat key={chatRevision} initialId={conversation} onConversation={setConversation}
