@@ -1,4 +1,5 @@
 import json
+import logging
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing
@@ -12,9 +13,11 @@ from pydantic import BaseModel, StringConstraints
 
 from .assistant import (
     UNCERTAIN, ModelError, Ollama, chunks, clause_chunks, clause_reference, clause_relevance,
-    compose_prompt, find_sources, verified_sources,
+    compose_prompt, find_sources, quoted_clause_bound, verified_sources,
 )
 from .exports import MEDIA_TYPES, ExportSource, PdfFontError, render_docx, render_pdf
+
+logger = logging.getLogger("uvicorn.error")
 
 MAX_CONVERSATIONS = 500
 MAX_MEMORY_ENTRIES = 500
@@ -227,7 +230,9 @@ def workspace_router(connect: Callable[[], sqlite3.Connection], runtime: Ollama)
                 sources = numbered_sources(connect, question.text) or cache_sources(connect, runtime, search_question)
                 selected = []
                 answer = UNCERTAIN
+                outcome = "no_sources"
                 if sources:
+                    outcome = "no_verified_quote"
                     generator = runtime.generate(compose_prompt(question.text, history, memory, sources))
                     while True:
                         try:
@@ -239,6 +244,15 @@ def workspace_router(connect: Callable[[], sqlite3.Connection], runtime: Ollama)
                         selected = verified_sources(response, sources)
                         if selected:
                             answer = response.answer.strip()
+                            outcome = "model_quote"
+                    if not selected:
+                        excerpt_answer = quoted_clause_bound(question.text, sources)
+                        if excerpt_answer is not None:
+                            selected = verified_sources(excerpt_answer, sources)
+                            if selected:
+                                answer = excerpt_answer.answer
+                                outcome = "clause_excerpt"
+                logger.info("Document chat outcome=%s sources=%d", outcome, len(sources))
 
                 with closing(connect()) as connection, connection:
                     title = question.text[:72] if not conversation["revision"] else conversation["title"]

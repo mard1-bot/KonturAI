@@ -231,3 +231,41 @@ def test_numbered_clause_can_continue_on_next_pdf_page():
     assert list(clause_chunks([sections[0], sections[2]], "6.1.1")) == [
         {"label": "Страница 10", "text": "6.1.1 Начало пункта"},
     ]
+
+
+def test_numbered_bound_has_verbatim_fallback_if_model_declines(tmp_path):
+    class DecliningModel(ModelFixture):
+        def generate(self, prompt):
+            self.prompts.append(json.loads(prompt))
+            yield "Проверяем ответ"
+            return Answer(answer=UNCERTAIN, citations=[])
+
+    evidence = "Размер \nшрифта — не менее 12 пт. Цвет шрифта — чёрный."
+    text = f"6.1.1 {evidence}\n6.1.2 Следующий пункт."
+    runtime = DecliningModel()
+    with TestClient(create_app(tmp_path, runtime=runtime), base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+        document = client.post("/api/documents", files={"file": ("Регламент.txt", text.encode())})
+        document.raise_for_status()
+        conversation = client.post("/api/conversations").json()
+        path = f"/api/conversations/{conversation['id']}"
+
+        result = ask(client, path, "Какой минимальный размер шрифта указан в пункте 6.1.1?")[-1]["messages"][1]
+        assert result["text"] == "В пункте 6.1.1 указано: «Размер шрифта — не менее 12 пт»."
+        assert result["sources"][0]["label"] == "Текст документа · п. 6.1.1"
+        assert result["sources"][0]["text"] == f"6.1.1 {evidence}"
+        assert len(runtime.prompts) == 1
+
+        result = ask(client, path, "Какой максимальный размер шрифта указан в пункте 6.1.1?")[-1]["messages"][1]
+        assert result["text"] == UNCERTAIN
+        assert not result["sources"]
+
+
+def test_numbered_bound_ignores_conflicting_values_and_incomplete_units():
+    from konturai.assistant import quoted_clause_bound
+
+    question = "Какова максимальная плотность материала согласно пункту 3.1.2?"
+    first = {"clause": "3.1.2", "text": "Плотность материала — не более 5 г."}
+    second = {"clause": "3.1.2", "text": "Плотность материала — не более 12 г."}
+    assert quoted_clause_bound(question, [first, second]) is None
+    compound = {"clause": "3.1.2", "text": "Плотность материала — не более 5 г/см³."}
+    assert quoted_clause_bound(question, [compound]) is None

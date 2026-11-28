@@ -215,6 +215,40 @@ def compose_prompt(question: str, history: list[dict], memory: list[str], source
     )
 
 
+BOUND_QUESTION = re.compile(
+    r"\b(минимальн[а-яё]+|максимальн[а-яё]+)\s+([^\W\d_]{3,}\s+[^\W\d_]{3,})\b",
+    re.IGNORECASE,
+)
+BOUND_UNIT = r"пт\.?|мм|см|мкм|м|мг|г|кг|мл|л|сек\.?|мин\.?|ч|дн(?:ей|я)\b|%|°\s*[СC]"
+
+
+def quoted_clause_bound(question: str, sources: list[dict]) -> Answer | None:
+    clause = clause_reference(question)
+    requested = BOUND_QUESTION.search(question)
+    if clause is None or requested is None:
+        return None
+    kind, subject = requested.groups()
+    constraint = "менее|меньше" if kind.casefold().startswith("минимальн") else "более|больше"
+    pattern = re.compile(
+        rf"(?<!\w){re.escape(' '.join(subject.split()))}\s*[-—–:]?\s*"
+        rf"не (?:{constraint})\s+(\d+(?:[,.]\d+)?)\s*({BOUND_UNIT})(?=\s*[.;!?])",
+        re.IGNORECASE,
+    )
+    candidates = {}
+    for number, source in enumerate(sources, start=1):
+        if source.get("clause") != clause:
+            continue
+        excerpt = " ".join(source["text"][:CHUNK_SIZE].split())
+        for match in pattern.finditer(excerpt):
+            amount, unit = match.groups()
+            key = (amount.replace(",", "."), unit.casefold().rstrip(".").replace(" ", ""))
+            candidates.setdefault(key, Citation(source=number, quote=match[0]))
+    if len(candidates) != 1:
+        return None
+    citation, = candidates.values()
+    return Answer(answer=f"В пункте {clause} указано: «{citation.quote.rstrip('.')}».", citations=[citation])
+
+
 def verified_sources(answer: Answer, sources: list[dict]) -> list[dict]:
     selected = {}
     for citation in answer.citations:
