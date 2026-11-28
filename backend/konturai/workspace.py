@@ -1,9 +1,11 @@
 import json
 import logging
+import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import UTC, datetime
+from pathlib import PurePath
 from typing import Annotated
 from uuid import uuid4
 
@@ -69,12 +71,42 @@ def event(kind: str, **fields) -> str:
     return json.dumps({"type": kind, **fields}, ensure_ascii=False) + "\n"
 
 
-def numbered_sources(connect: Callable[[], sqlite3.Connection], question: str) -> list[dict]:
+def named_documents(connect: Callable[[], sqlite3.Connection], question: str) -> list[str] | None:
+    # Explicit filenames disambiguate revisions of a standard that repeat its clause numbers.
+    with closing(connect()) as connection:
+        documents = connection.execute("SELECT id, name FROM documents").fetchall()
+    phrasing = question.casefold()
+    occurrences = []
+    for document in documents:
+        stem = PurePath(document["name"]).stem.casefold()
+        if len(stem) >= 5:
+            occurrences.extend(
+                (match.start(), match.end(), document["id"])
+                for match in re.finditer(rf"(?<!\w){re.escape(stem)}(?!\w)", phrasing)
+            )
+    matches = dict.fromkeys(
+        document_id for start, end, document_id in occurrences
+        if not any(
+            other_start <= start and other_end >= end and other_end - other_start > end - start
+            for other_start, other_end, _ in occurrences
+        )
+    )
+    return list(matches) or None
+
+
+def numbered_sources(
+    connect: Callable[[], sqlite3.Connection], question: str, document_ids: list[str] | None = None,
+) -> list[dict]:
     clause = clause_reference(question)
     if clause is None:
         return []
+    selection = json.dumps(document_ids) if document_ids is not None else None
     with closing(connect()) as connection:
-        rows = connection.execute("SELECT id, name, sections FROM documents ORDER BY created_at, id").fetchall()
+        rows = connection.execute(
+            """SELECT id, name, sections FROM documents
+            WHERE ? IS NULL OR id IN (SELECT value FROM json_each(?)) ORDER BY created_at, id""",
+            (selection, selection),
+        ).fetchall()
     matches = [
         {**fragment, "document_id": document["id"], "name": document["name"], "clause": clause}
         for document in rows
@@ -84,17 +116,25 @@ def numbered_sources(connect: Callable[[], sqlite3.Connection], question: str) -
     return matches[:4]
 
 
-def cache_sources(connect: Callable[[], sqlite3.Connection], runtime: Ollama, question: str) -> list[dict]:
+def cache_sources(
+    connect: Callable[[], sqlite3.Connection], runtime: Ollama, question: str, *,
+    document_ids: list[str] | None = None, diversify: bool = False,
+) -> list[dict]:
+    selection = json.dumps(document_ids) if document_ids is not None else None
     with closing(connect()) as connection:
-        if connection.execute("SELECT 1 FROM documents LIMIT 1").fetchone() is None:
+        if connection.execute(
+            "SELECT 1 FROM documents WHERE ? IS NULL OR id IN (SELECT value FROM json_each(?)) LIMIT 1",
+            (selection, selection),
+        ).fetchone() is None:
             return []
     model_key = runtime.embedding_key()
     with closing(connect()) as connection:
         documents = connection.execute(
             """SELECT d.id, d.name, d.sections, e.payload FROM documents AS d
             LEFT JOIN document_embeddings AS e ON d.id = e.document_id AND e.model = ?
+            WHERE ? IS NULL OR d.id IN (SELECT value FROM json_each(?))
             ORDER BY d.created_at, d.id""",
-            (model_key,),
+            (model_key, selection, selection),
         ).fetchall()
     items = []
     vectors = []
@@ -123,10 +163,13 @@ def cache_sources(connect: Callable[[], sqlite3.Connection], runtime: Ollama, qu
         return []
 
     query, = runtime.embed([question])
-    return [items[index] for index in find_sources(vectors, query, runtime.min_score)]
+    groups = [item["document_id"] for item in items] if diversify else None
+    return [items[index] for index in find_sources(vectors, query, runtime.min_score, document_ids=groups)]
 
 
-def workspace_router(connect: Callable[[], sqlite3.Connection], runtime: Ollama) -> APIRouter:
+def workspace_router(
+    connect: Callable[[], sqlite3.Connection], runtime: Ollama, count_error: Callable[[], None],
+) -> APIRouter:
     router = APIRouter(prefix="/api")
 
     def require_conversation(connection, conversation_id):
@@ -187,7 +230,7 @@ def workspace_router(connect: Callable[[], sqlite3.Connection], runtime: Ollama)
                 available = connection.execute("SELECT 1 FROM documents WHERE id = ?", (document_id,)).fetchone()
                 download_path = request.app.url_path_for("download_document", document_id=document_id)
                 url = f"{request.state.export_origin}{download_path}" if available else None
-                sources.append(ExportSource(source["name"], source["label"], source["text"], url))
+                sources.append(ExportSource(source["name"], source["label"], source.get("quote", source["text"]), url))
 
         try:
             render = render_docx if file_format == "docx" else render_pdf
@@ -233,7 +276,10 @@ def workspace_router(connect: Callable[[], sqlite3.Connection], runtime: Ollama)
                     previous = next((item for item in reversed(history) if item["role"] == "user"), None)
                     if previous is not None:
                         search_question = f"{question.text}\n{previous['text'][:300]}"
-                sources = numbered_sources(connect, question.text) or cache_sources(connect, runtime, search_question)
+                document_ids = named_documents(connect, question.text)
+                sources = numbered_sources(connect, question.text, document_ids) or cache_sources(
+                    connect, runtime, search_question, document_ids=document_ids,
+                )
                 selected = []
                 answer = UNCERTAIN
                 outcome = "no_sources"
@@ -286,6 +332,8 @@ def workspace_router(connect: Callable[[], sqlite3.Connection], runtime: Ollama)
                     {"id": assistant, "role": "assistant", "text": answer, "sources": selected},
                 ])
             except ModelError as error:
+                count_error()
+                logger.warning("Document chat generation failed")
                 yield event("error", text=str(error))
 
         return StreamingResponse(stream(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})

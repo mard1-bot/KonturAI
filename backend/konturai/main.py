@@ -12,7 +12,10 @@ from fastapi.staticfiles import StaticFiles
 
 from .access import LOCAL_HOSTS, AccessPolicy, parse_origin, read_password
 from .assistant import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL, Ollama
+from .maintenance import workspace_lock
+from .monitoring import MonitorRequests, ServiceMetrics
 from .rate_limits import WorkspaceRateLimits
+from .reports import REPORT_SCHEMA, report_router
 from .workspace import WORKSPACE_SCHEMA, workspace_router
 from .extraction import DocumentError, MEDIA_TYPES
 from .uploads import UPLOAD_SCHEMA, UploadQueue, extract_limited, read_upload, save_document
@@ -57,39 +60,51 @@ def create_app(
         return connection
 
     uploads = UploadQueue(connect)
+    metrics = ServiceMetrics()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        data_path.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with closing(connect()) as connection, connection:
-            connection.executescript(SCHEMA + WORKSPACE_SCHEMA + UPLOAD_SCHEMA)
-            uploads.recover(connection)
-        worker = asyncio.create_task(uploads.run())
-        try:
-            yield
-        finally:
-            worker.cancel()
-            with suppress(asyncio.CancelledError):
-                await worker
+        with workspace_lock(data_path):
+            with closing(connect()) as connection, connection:
+                connection.executescript(SCHEMA + WORKSPACE_SCHEMA + UPLOAD_SCHEMA + REPORT_SCHEMA)
+                uploads.recover(connection)
+            worker = asyncio.create_task(uploads.run())
+            try:
+                yield
+            finally:
+                worker.cancel()
+                with suppress(asyncio.CancelledError):
+                    await worker
 
     app = FastAPI(
         title="КонтурAI", lifespan=lifespan, docs_url=None, redoc_url=None,
         max_body_size=22 * 1024 * 1024, form_limits={"max_files": 1, "max_fields": 0},
     )
     app.add_middleware(WorkspaceRateLimits)
+    app.add_middleware(MonitorRequests, metrics=metrics)
     app.add_middleware(
         AccessPolicy,
         public_origin=public_origin,
         password=password,
         local_gateway=os.getenv("KONTURAI_LOCAL_GATEWAY", ""),
     )
-    app.include_router(workspace_router(connect, engine))
+    app.include_router(workspace_router(connect, engine, metrics.generation_failed))
+    app.include_router(report_router(connect, engine, metrics.generation_failed))
 
     @app.get("/api/health")
     def health():
         with closing(connect()) as connection:
             connection.execute("SELECT 1 FROM documents LIMIT 1").fetchone()
         return {"status": "ok"}
+
+    @app.get("/api/metrics", include_in_schema=False)
+    def service_metrics():
+        with closing(connect()) as connection:
+            counts = dict(connection.execute("SELECT status, count(*) FROM uploads GROUP BY status").fetchall())
+        return Response(
+            json.dumps({**metrics.snapshot(), "uploads_by_status": counts}),
+            media_type="application/json", headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/connection")
     def connection_info():

@@ -4,7 +4,7 @@ import { ArrowRight, ArrowUp, ArrowUpRight, Brain, Check, Files, MessageSquareTe
 import { jsonBody, message, request, streamRequest } from './api'
 import { ConsolePane, KonturMark } from './console'
 
-type Source = { document_id: string; name: string; label: string; text: string }
+type Source = { document_id: string; name: string; label: string; text: string; quote?: string }
 type Message = { id: number; role: 'user' | 'assistant'; text: string; sources: Source[] }
 type Conversation = { id: string; title: string; updated_at: string }
 type MemoryEntry = { id: string; text: string; updated_at: string }
@@ -128,7 +128,7 @@ function SourcesPanel({ reply, drawer, onClose, onSource }: {
           <section className="source-detail" aria-label="Выбранная цитата" aria-live="polite">
             <h3>{source.name}</h3>
             <p className="cap">{source.label}</p>
-            <blockquote>{source.text}</blockquote>
+            <blockquote>{source.quote ?? source.text}</blockquote>
           </section>
           <section className="source-list" aria-labelledby="citations-title">
             <h3 className="cap" id="citations-title">Цитаты ответа</h3>

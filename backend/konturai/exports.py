@@ -170,10 +170,13 @@ def docx_layout(document) -> None:
     footer._p.append(field)
 
 
-def render_docx(answer: str, sources: list[ExportSource], *, question: str | None = None) -> bytes:
+def render_docx(
+    answer: str, sources: list[ExportSource], *, question: str | None = None,
+    title_text: str = TITLE, answer_heading: str | None = "Ответ",
+) -> bytes:
     output = BytesIO()
     document = Document()
-    document.core_properties.title = TITLE
+    document.core_properties.title = clean(title_text)
     document.core_properties.author = BRAND
     docx_layout(document)
 
@@ -194,13 +197,14 @@ def render_docx(answer: str, sources: list[ExportSource], *, question: str | Non
     name = name_cell.paragraphs[0].add_run(BRAND)
     name.bold = True
     name.font.size = Pt(17)
-    title = document.add_heading(TITLE, level=0)
+    title = document.add_heading(clean(title_text), level=0)
     docx_rule(title, "top", ACCENT)
 
     if question:
         document.add_heading("Запрос", level=1)
         document.add_paragraph(clean(question))
-    document.add_heading("Ответ", level=1)
+    if answer_heading:
+        document.add_heading(clean(answer_heading), level=1)
     for kind, marker, text in answer_blocks(answer):
         paragraph = document.add_paragraph(style="Heading 2" if kind == "heading" else "Normal")
         if marker:
@@ -263,7 +267,10 @@ def pdf_lines(text: str) -> str:
     return "<br/>".join(escape(line) or "&#160;" for line in clean(text).splitlines())
 
 
-def render_pdf(answer: str, sources: list[ExportSource], *, question: str | None = None) -> bytes:
+def render_pdf(
+    answer: str, sources: list[ExportSource], *, question: str | None = None,
+    title_text: str = TITLE, answer_heading: str | None = "Ответ",
+) -> bytes:
     output = BytesIO()
     font, bold = pdf_font()
     ink, accent, muted = (colors.HexColor(f"#{color}") for color in (INK, ACCENT, MUTED))
@@ -291,11 +298,12 @@ def render_pdf(answer: str, sources: list[ExportSource], *, question: str | None
     story = [
         brand_row,
         HRFlowable(width="100%", thickness=0.8, color=accent, spaceBefore=7, spaceAfter=9),
-        Paragraph(TITLE, title),
+        Paragraph(escape(clean(title_text)), title),
     ]
     if question:
         story.extend([Paragraph("Запрос", section), Paragraph(pdf_lines(question), body)])
-    story.append(Paragraph("Ответ", section))
+    if answer_heading:
+        story.append(Paragraph(escape(clean(answer_heading)), section))
     styles = {"body": body, "heading": heading, "item": item}
     for kind, marker, text in answer_blocks(answer):
         markup = "".join(
@@ -315,7 +323,7 @@ def render_pdf(answer: str, sources: list[ExportSource], *, question: str | None
 
     margin = 20 * mm
     document = SimpleDocTemplate(
-        output, pagesize=A4, title=TITLE, author=BRAND,
+        output, pagesize=A4, title=clean(title_text), author=BRAND,
         leftMargin=margin, rightMargin=margin, topMargin=margin, bottomMargin=margin,
     )
     document.build(story, onFirstPage=pdf_footer, onLaterPages=pdf_footer)

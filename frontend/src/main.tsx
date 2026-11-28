@@ -4,9 +4,10 @@ import { createRoot } from 'react-dom/client'
 import { Chat, History, Memory, RecentConversations, useConversations } from './assistant'
 import { message, request } from './api'
 import { Connection } from './connection'
+import { Reports } from './reports'
 import { ConsolePane, KonturMark, inspectorDrawer, sidebarDrawer, useMedia } from './console'
 import {
-  ArrowDownToLine, ArrowUpRight, Brain, Check, CloudUpload, FileSearch, FileText, Files, History as HistoryIcon,
+  ArrowDownToLine, ArrowUpRight, Brain, Check, ClipboardList, CloudUpload, FileSearch, FileText, Files, History as HistoryIcon,
   MessageSquare, Moon, PanelLeft, PanelRight, Search, Settings2, Sun, Trash2, X,
 } from 'lucide-react'
 import './styles.css'
@@ -300,6 +301,7 @@ function DocumentLibrary({ initialId }: { initialId?: string }) {
 const sidebarTools = [
   { id: 'chat', label: 'Чат', icon: MessageSquare },
   { id: 'history', label: 'История', icon: HistoryIcon },
+  { id: 'reports', label: 'Отчёты', icon: ClipboardList },
   { id: 'memory', label: 'Память', icon: Brain },
   { id: 'connection', label: 'Подключение', icon: Settings2 },
 ] as const
@@ -464,6 +466,7 @@ function App() {
             if (id === conversation) setConversation(undefined)
           }} />}
           {page === 'memory' && <Memory />}
+          {page === 'reports' && <Reports onLibrary={() => navigate('documents')} />}
           {page === 'connection' && <Connection />}
         </main>
       </div>

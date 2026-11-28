@@ -56,6 +56,7 @@ def test_grounded_chat_caches_embeddings_and_persists_messages(tmp_path):
         assert answer["sources"] == [{
             "document_id": document["id"], "name": "Регламент.txt",
             "label": "Текст документа", "text": "Срок согласования заявки — два дня.",
+            "quote": "Срок согласования заявки — два дня.",
         }]
         assert runtime.prompts[0]["память"] == ["Ответы без вступления"]
 

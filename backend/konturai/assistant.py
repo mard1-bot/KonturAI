@@ -180,7 +180,9 @@ def clause_relevance(question: str, source: dict[str, str]) -> int:
     return len(words & text_words)
 
 
-def find_sources(vectors: list[list[float]], query: list[float], min_score: float) -> list[int]:
+def find_sources(
+    vectors: list[list[float]], query: list[float], min_score: float, *, document_ids: list[str] | None = None,
+) -> list[int]:
     try:
         matrix = np.ascontiguousarray(vectors, dtype=np.float32)
         query_matrix = np.ascontiguousarray([query], dtype=np.float32)
@@ -192,8 +194,17 @@ def find_sources(vectors: list[list[float]], query: list[float], min_score: floa
         faiss.normalize_L2(query_matrix)
         index = faiss.IndexFlatIP(matrix.shape[1])
         index.add(matrix)
-        scores, indices = index.search(query_matrix, min(4, len(vectors)))
-        return [int(position) for score, position in zip(scores[0], indices[0]) if score >= min_score and position >= 0]
+        search_limit = len(vectors) if document_ids is not None else min(4, len(vectors))
+        scores, indices = index.search(query_matrix, search_limit)
+        ranked = [int(position) for score, position in zip(scores[0], indices[0]) if score >= min_score and position >= 0]
+        if document_ids is None:
+            return ranked
+        best_per_document = {}
+        for position in ranked:
+            best_per_document.setdefault(document_ids[position], position)
+        unique = list(best_per_document.values())
+        seen = set(unique)
+        return (unique + [position for position in ranked if position not in seen])[:4]
     except (ValueError, TypeError, RuntimeError) as error:
         raise ModelError("Векторы поиска несовместимы с выбранной моделью.") from error
 
@@ -262,7 +273,7 @@ def verified_sources(answer: Answer, sources: list[dict]) -> list[dict]:
         quote = " ".join(citation.quote.split())
         if len(quote) < 12 or quote not in " ".join(excerpt.split()):
             return []
-        citation_source = {**source, "text": excerpt}
+        citation_source = {**source, "text": excerpt, "quote": quote}
         clause = citation_source.pop("clause", None)
         if clause:
             citation_source["label"] = f'{source["label"]} · п. {clause}'

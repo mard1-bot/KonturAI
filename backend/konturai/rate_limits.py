@@ -6,7 +6,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 WINDOW_SECONDS = 60
-REQUEST_LIMITS = {"conversations": 60, "memory": 30, "messages": 60}
+REQUEST_LIMITS = {"conversations": 60, "memory": 30, "messages": 60, "reports": 20}
 
 
 class WorkspaceRateLimits:
@@ -19,9 +19,11 @@ class WorkspaceRateLimits:
         operation = ""
         if scope["type"] == "http" and scope["method"] == "POST":
             path = scope["path"].strip("/").split("/")
-            if path in (["api", "conversations"], ["api", "memory"]):
+            if len(path) == 2 and path[0] == "api" and path[1] in {"conversations", "memory", "reports"}:
                 operation = path[-1]
             elif len(path) == 4 and path[:2] == ["api", "conversations"] and path[3] == "messages":
+                operation = "messages"
+            elif len(path) == 6 and path[:2] == ["api", "reports"] and path[3] == "sections" and path[5] == "generate":
                 operation = "messages"
         if not operation:
             await self.app(scope, receive, send)
