@@ -181,3 +181,53 @@ def test_chat_and_memory_storage_quotas(tmp_path, monkeypatch):
         assert send(second).status_code == 409
         assert client.delete(f"/api/conversations/{first}").status_code == 204
         assert send(second).status_code == 200
+
+
+def test_question_about_numbered_clause_reaches_evidence_past_first_chunk(tmp_path):
+    from xml.etree import ElementTree
+
+    from konturai.assistant import CHUNK_SIZE
+
+    filler = "Подготовку отчёта выполняют в соответствии с требованиями организации. " * 11
+    evidence = "Размер шрифта — не менее 12 пт."
+    text = f"6.1.1 {filler}{evidence}\n6.1.2 Соседний пункт содержит другой текст."
+
+    class ClauseFixture(ModelFixture):
+        def generate(self, prompt):
+            sources = [ElementTree.fromstring(source) for source in json.loads(prompt)["текущие источники"]]
+            assert sources[0].get("clause") == "6.1.1"
+            assert evidence in sources[0].text
+            assert all("Соседний пункт" not in source.text for source in sources)
+            assert all(len(source.text) <= CHUNK_SIZE for source in sources)
+            yield "Формируем ответ по источникам…"
+            return Answer(answer="Шрифт должен быть не менее 12 пт.", citations=[Citation(source=1, quote=evidence)])
+
+    runtime = ClauseFixture()
+    runtime.unavailable = True
+    with TestClient(create_app(tmp_path, runtime=runtime), base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+        document = client.post("/api/documents", files={"file": ("Положение.txt", text.encode())})
+        document.raise_for_status()
+        conversation = client.post("/api/conversations").json()
+        path = f"/api/conversations/{conversation['id']}"
+        reply = ask(client, path, "Какой размер шрифта установлен согласно пункту 6.1.1?")[-1]["messages"][1]
+        assert reply["text"] == "Шрифт должен быть не менее 12 пт."
+        assert reply["sources"][0]["label"] == "Текст документа · п. 6.1.1"
+        assert evidence in reply["sources"][0]["text"]
+        assert not runtime.batches
+
+
+def test_numbered_clause_can_continue_on_next_pdf_page():
+    from konturai.assistant import clause_chunks
+
+    sections = [
+        {"label": "Страница 10", "text": "6.1.1 Начало пункта"},
+        {"label": "Страница 11", "text": "Продолжение пункта\n6.1.2 Следующий пункт"},
+        {"label": "Страница 12", "text": "Другой текст\n6.1.3 Конец"},
+    ]
+    assert list(clause_chunks(sections, "6.1.1")) == [
+        {"label": "Страница 10", "text": "6.1.1 Начало пункта"},
+        {"label": "Страница 11", "text": "Продолжение пункта"},
+    ]
+    assert list(clause_chunks([sections[0], sections[2]], "6.1.1")) == [
+        {"label": "Страница 10", "text": "6.1.1 Начало пункта"},
+    ]

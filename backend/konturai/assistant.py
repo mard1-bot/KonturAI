@@ -1,7 +1,8 @@
 import json
 import os
+import re
 from collections.abc import Generator, Iterator
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, quoteattr
 
 import faiss
 import httpx2
@@ -9,7 +10,8 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
 UNCERTAIN = "В загруженных документах недостаточно сведений для ответа."
-CHUNK_SIZE = 900
+CHUNK_SIZE = 650
+CHUNK_VERSION = "chunks-v2"
 CHUNK_OVERLAP = 120
 
 
@@ -48,7 +50,7 @@ class Ollama:
                 response.raise_for_status()
                 for entry in response.json()["models"]:
                     if entry["name"] == model:
-                        return f"chunks-v1:{model}@{entry['digest']}"
+                        return f"{CHUNK_VERSION}:{model}@{entry['digest']}"
             except (httpx2.HTTPError, KeyError, ValueError, TypeError) as error:
                 raise ModelError("Не удалось проверить модели в Ollama.") from error
         raise ModelError(f"В Ollama не загружена модель эмбеддингов {model}.")
@@ -135,6 +137,46 @@ def chunks(sections: list[dict[str, str]]) -> Iterator[dict[str, str]]:
             start = end - CHUNK_OVERLAP
 
 
+CLAUSE_REFERENCE = re.compile(r"\b(?:подпункт\w*|пункт\w*|раздел\w*|clause|section)\s+(\d+(?:\.\d+)+)\b", re.IGNORECASE)
+CLAUSE_HEADING = re.compile(r"(?m)^[^\S\r\n]*(\d+(?:\.\d+)+)\.?[^\S\r\n]+(?=\S)")
+WORDS = re.compile(r"[^\W\d_]{4,}")
+
+
+def clause_reference(question: str) -> str | None:
+    match = CLAUSE_REFERENCE.search(question)
+    return match[1] if match else None
+
+
+def clause_chunks(sections: list[dict[str, str]], number: str) -> Iterator[dict[str, str]]:
+    previous_page = None
+    active = False
+    for section in sections:
+        label = section["label"]
+        if not label.startswith("Страница "):
+            active = False
+            previous_page = None
+        else:
+            page = int(label.removeprefix("Страница "))
+            active = active and previous_page is not None and page == previous_page + 1
+            previous_page = page
+
+        text = section["text"]
+        position = 0
+        for heading in CLAUSE_HEADING.finditer(text):
+            if active:
+                yield from chunks([{"label": label, "text": text[position:heading.start()]}])
+            active = heading[1] == number
+            position = heading.start()
+        if active:
+            yield from chunks([{"label": label, "text": text[position:]}])
+
+
+def clause_relevance(question: str, source: dict[str, str]) -> int:
+    words = set(WORDS.findall(question.casefold()))
+    text_words = set(WORDS.findall(source["text"].casefold()))
+    return len(words & text_words)
+
+
 def find_sources(vectors: list[list[float]], query: list[float], min_score: float) -> list[int]:
     try:
         matrix = np.ascontiguousarray(vectors, dtype=np.float32)
@@ -153,6 +195,11 @@ def find_sources(vectors: list[list[float]], query: list[float], min_score: floa
         raise ModelError("Векторы поиска несовместимы с выбранной моделью.") from error
 
 
+def prompt_source(number: int, source: dict[str, str]) -> str:
+    clause = f' clause={quoteattr(source["clause"])}' if "clause" in source else ""
+    return f'<document source="{number}"{clause}>{escape(source["text"][:CHUNK_SIZE])}</document>'
+
+
 def compose_prompt(question: str, history: list[dict], memory: list[str], sources: list[dict]) -> str:
     return json.dumps(
         {
@@ -160,7 +207,7 @@ def compose_prompt(question: str, history: list[dict], memory: list[str], source
             "история": [{"role": item["role"], "text": item["text"][:240]} for item in history[-4:]],
             "память": [entry[:120] for entry in memory[:5]],
             "текущие источники": [
-                f'<document source="{number}">{escape(source["text"][:650])}</document>'
+                prompt_source(number, source)
                 for number, source in enumerate(sources, start=1)
             ],
         },
@@ -174,9 +221,13 @@ def verified_sources(answer: Answer, sources: list[dict]) -> list[dict]:
         if not 1 <= citation.source <= len(sources):
             return []
         source = sources[citation.source - 1]
-        excerpt = source["text"][:650]
+        excerpt = source["text"][:CHUNK_SIZE]
         quote = " ".join(citation.quote.split())
         if len(quote) < 12 or quote not in " ".join(excerpt.split()):
             return []
-        selected[citation.source] = {**source, "text": excerpt}
+        citation_source = {**source, "text": excerpt}
+        clause = citation_source.pop("clause", None)
+        if clause:
+            citation_source["label"] = f'{source["label"]} · п. {clause}'
+        selected[citation.source] = citation_source
     return list(selected.values())

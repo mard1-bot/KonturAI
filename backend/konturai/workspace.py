@@ -10,7 +10,10 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, StringConstraints
 
-from .assistant import UNCERTAIN, ModelError, Ollama, chunks, compose_prompt, find_sources, verified_sources
+from .assistant import (
+    UNCERTAIN, ModelError, Ollama, chunks, clause_chunks, clause_reference, clause_relevance,
+    compose_prompt, find_sources, verified_sources,
+)
 from .exports import MEDIA_TYPES, ExportSource, PdfFontError, render_docx, render_pdf
 
 MAX_CONVERSATIONS = 500
@@ -61,6 +64,21 @@ def now() -> str:
 
 def event(kind: str, **fields) -> str:
     return json.dumps({"type": kind, **fields}, ensure_ascii=False) + "\n"
+
+
+def numbered_sources(connect: Callable[[], sqlite3.Connection], question: str) -> list[dict]:
+    clause = clause_reference(question)
+    if clause is None:
+        return []
+    with closing(connect()) as connection:
+        rows = connection.execute("SELECT id, name, sections FROM documents ORDER BY created_at, id").fetchall()
+    matches = [
+        {**fragment, "document_id": document["id"], "name": document["name"], "clause": clause}
+        for document in rows
+        for fragment in clause_chunks(json.loads(document["sections"]), clause)
+    ]
+    matches.sort(key=lambda source: clause_relevance(question, source), reverse=True)
+    return matches[:4]
 
 
 def cache_sources(connect: Callable[[], sqlite3.Connection], runtime: Ollama, question: str) -> list[dict]:
@@ -206,7 +224,7 @@ def workspace_router(connect: Callable[[], sqlite3.Connection], runtime: Ollama)
                     previous = next((item for item in reversed(history) if item["role"] == "user"), None)
                     if previous is not None:
                         search_question = f"{question.text}\n{previous['text'][:300]}"
-                sources = cache_sources(connect, runtime, search_question)
+                sources = numbered_sources(connect, question.text) or cache_sources(connect, runtime, search_question)
                 selected = []
                 answer = UNCERTAIN
                 if sources:
