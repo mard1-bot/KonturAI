@@ -10,8 +10,8 @@ from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .access import AccessPolicy, read_password
-from .assistant import Ollama
+from .access import LOCAL_HOSTS, AccessPolicy, parse_origin, read_password
+from .assistant import DEFAULT_CHAT_MODEL, DEFAULT_EMBED_MODEL, Ollama
 from .rate_limits import WorkspaceRateLimits
 from .workspace import WORKSPACE_SCHEMA, workspace_router
 from .extraction import DocumentError, MEDIA_TYPES
@@ -39,6 +39,15 @@ def create_app(
     data_path = data_dir if data_dir is not None else Path(os.getenv("KONTURAI_DATA_DIR", ROOT / "data"))
     web_path = web_dir if web_dir is not None else ROOT / "frontend" / "dist"
     database = data_path / "konturai.sqlite3"
+    server_mode = os.getenv("KONTURAI_MODE") == "server"
+    public_origin = os.getenv("KONTURAI_PUBLIC_ORIGIN", "")
+    password = read_password()
+    if server_mode:
+        origin = parse_origin(public_origin) if public_origin else None
+        if origin is None or origin.scheme != "https" or origin.hostname in LOCAL_HOSTS or not password:
+            raise ValueError("Серверный режим требует сетевой HTTPS-адрес и файл пароля. Подключите compose.auth.yaml.")
+    engine = runtime if runtime is not None else Ollama()
+
 
     def connect() -> sqlite3.Connection:
         connection = sqlite3.connect(database)
@@ -70,17 +79,25 @@ def create_app(
     app.add_middleware(WorkspaceRateLimits)
     app.add_middleware(
         AccessPolicy,
-        public_origin=os.getenv("KONTURAI_PUBLIC_ORIGIN", ""),
-        password=read_password(),
+        public_origin=public_origin,
+        password=password,
         local_gateway=os.getenv("KONTURAI_LOCAL_GATEWAY", ""),
     )
-    app.include_router(workspace_router(connect, runtime if runtime is not None else Ollama()))
+    app.include_router(workspace_router(connect, engine))
 
     @app.get("/api/health")
     def health():
         with closing(connect()) as connection:
             connection.execute("SELECT 1 FROM documents LIMIT 1").fetchone()
         return {"status": "ok"}
+
+    @app.get("/api/connection")
+    def connection_info():
+        return {
+            "mode": "server" if server_mode else "local",
+            "chat_model": getattr(engine, "chat_model", DEFAULT_CHAT_MODEL),
+            "embedding_model": getattr(engine, "embedding_model", DEFAULT_EMBED_MODEL),
+        }
 
     @app.get("/api/documents")
     def list_documents():

@@ -161,3 +161,39 @@ def test_only_one_chat_request_runs_at_a_time():
         assert not events
 
     asyncio.run(run())
+
+
+def test_connection_info_defaults_to_local(tmp_path):
+    with TestClient(create_app(tmp_path), base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+        assert client.get("/api/connection").json() == {
+            "mode": "local", "chat_model": "qwen3:4b-q4_K_M", "embedding_model": "bge-m3:latest",
+        }
+
+
+def test_server_mode_rejects_missing_network_access_configuration(tmp_path, monkeypatch):
+    monkeypatch.setenv("KONTURAI_MODE", "server")
+    with pytest.raises(ValueError, match="Серверный режим"):
+        create_app(tmp_path)
+
+    password_file = tmp_path / "password"
+    password_file.write_text("test password\n")
+    monkeypatch.setenv("KONTURAI_PASSWORD_FILE", str(password_file))
+    monkeypatch.setenv("KONTURAI_PUBLIC_ORIGIN", "https://localhost:8765")
+    with pytest.raises(ValueError, match="Серверный режим"):
+        create_app(tmp_path)
+
+
+def test_server_requires_login_and_reports_configured_models(tmp_path, monkeypatch):
+    monkeypatch.setenv("KONTURAI_MODE", "server")
+    monkeypatch.setenv("KONTURAI_PUBLIC_ORIGIN", "https://konturai.example")
+    monkeypatch.setenv("KONTURAI_CHAT_MODEL", "qwen3:1.7b")
+    password_file = tmp_path / "password"
+    password_file.write_text("test password\n")
+    monkeypatch.setenv("KONTURAI_PASSWORD_FILE", str(password_file))
+    with TestClient(create_app(tmp_path), base_url="https://konturai.example", client=("192.0.2.50", 50000)) as client:
+        assert client.get("/api/connection").status_code == 401
+        response = client.get("/api/connection", auth=("konturai", "test password"))
+        assert response.json() == {
+            "mode": "server", "chat_model": "qwen3:1.7b", "embedding_model": "bge-m3:latest",
+        }
+        assert response.headers["cache-control"] == "no-store"

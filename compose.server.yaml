@@ -1,0 +1,12 @@
+# Together with compose.yaml and compose.auth.yaml.
+services:
+  gateway:
+    ports: !override
+      - target: 8080
+        published: "${KONTURAI_PORT:-8765}"
+        host_ip: "${KONTURAI_SERVER_BIND_IP:?Set the server interface IP address}"
+        protocol: tcp
+
+  app:
+    environment:
+      KONTURAI_MODE: server

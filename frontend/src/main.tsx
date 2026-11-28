@@ -3,9 +3,10 @@ import type { DragEvent, FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Chat, History, Memory } from './assistant'
 import { message, request } from './api'
+import { Connection } from './connection'
 import {
   ArrowDownToLine, Check, CloudUpload, FileSearch, FileText, Files, HardDrive, History as HistoryIcon, Brain, MessageSquare,
-  Search, ShieldCheck, Trash2, X,
+  Search, Settings2, ShieldCheck, Trash2, X,
 } from 'lucide-react'
 import './styles.css'
 
@@ -295,6 +296,7 @@ const navigation = [
   { id: 'documents', label: 'Документы', icon: Files },
   { id: 'history', label: 'История', icon: HistoryIcon },
   { id: 'memory', label: 'Память', icon: Brain },
+  { id: 'connection', label: 'Подключение', icon: Settings2 },
 ] as const
 
 type Page = typeof navigation[number]['id']
@@ -326,7 +328,7 @@ function App() {
         </nav>
         <div className="sidebar-footer">
           <span className="shield"><ShieldCheck size={19} aria-hidden="true" /></span>
-          <div><strong>Локальное хранилище</strong><span>Данные на этом сервере</span></div>
+          <div><strong>Хранилище КонтурAI</strong><span>Данные текущего экземпляра</span></div>
         </div>
       </aside>
 
@@ -345,6 +347,7 @@ function App() {
             if (id === conversation) setConversation(undefined)
           }} />}
           {page === 'memory' && <Memory />}
+          {page === 'connection' && <Connection />}
         </div>
       </main>
     </div>

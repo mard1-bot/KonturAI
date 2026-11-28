@@ -7,7 +7,7 @@ from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import SplitResult, urlsplit
 
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -139,4 +139,11 @@ class AccessPolicy:
                 return
 
         scope.setdefault("state", {})["export_origin"] = origin_of(self.public) if self.public else current_origin
-        await self.app(scope, receive, send)
+
+        async def send_private(message):
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["Cache-Control"] = "no-store"
+            await send(message)
+
+        response_send = send_private if self.credentials and scope["path"].startswith("/api/") else send
+        await self.app(scope, receive, response_send)

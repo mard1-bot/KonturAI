@@ -9,6 +9,9 @@ import httpx2
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
+DEFAULT_CHAT_MODEL = "qwen3:4b-q4_K_M"
+DEFAULT_EMBED_MODEL = "bge-m3:latest"
+
 UNCERTAIN = "В загруженных документах недостаточно сведений для ответа."
 CHUNK_SIZE = 650
 CHUNK_VERSION = "chunks-v2"
@@ -36,8 +39,8 @@ class Answer(BaseModel):
 class Ollama:
     def __init__(self):
         self.url = os.getenv("KONTURAI_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-        self.embedding_model = os.getenv("KONTURAI_EMBED_MODEL", "bge-m3:latest")
-        self.chat_model = os.getenv("KONTURAI_CHAT_MODEL", "qwen3:4b-q4_K_M")
+        self.embedding_model = os.getenv("KONTURAI_EMBED_MODEL", DEFAULT_EMBED_MODEL)
+        self.chat_model = os.getenv("KONTURAI_CHAT_MODEL", DEFAULT_CHAT_MODEL)
         self.min_score = float(os.getenv("KONTURAI_MIN_SCORE", "0.45"))
 
     def embedding_key(self) -> str:
