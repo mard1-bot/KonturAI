@@ -16,6 +16,10 @@ export function useMedia(query: string) {
   return matches
 }
 
+export function KonturMark() {
+  return <span className="brand-mark" aria-hidden="true"><span /><span /></span>
+}
+
 export function ConsolePane({ id, label, className, drawer, onClose, children }: {
   id: string
   label: string

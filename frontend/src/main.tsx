@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { Chat, History, Memory, RecentConversations, useConversations } from './assistant'
 import { message, request } from './api'
 import { Connection } from './connection'
-import { ConsolePane, inspectorDrawer, sidebarDrawer, useMedia } from './console'
+import { ConsolePane, KonturMark, inspectorDrawer, sidebarDrawer, useMedia } from './console'
 import {
   ArrowDownToLine, ArrowUpRight, Brain, Check, CloudUpload, FileSearch, FileText, Files, History as HistoryIcon,
   MessageSquare, Moon, PanelLeft, PanelRight, Search, Settings2, Sun, Trash2, X,
@@ -405,7 +405,7 @@ function App() {
         </button>
         <div className="brand-group">
           <button className="brand" type="button" onClick={() => navigate('chat')} aria-label="КонтурAI — перейти к чату">
-            <span className="brand-mark" aria-hidden="true"><span /><span /></span><b>КонтурAI</b>
+            <KonturMark /><b>КонтурAI</b>
           </button>
           <span className="brand-page"><span aria-hidden="true">/</span> {page === 'documents' ? 'Документы' : sidebarTools.find(item => item.id === page)?.label}</span>
         </div>
@@ -413,7 +413,7 @@ function App() {
           <button className="workspace-host" type="button" onClick={() => navigate('connection')} title={window.location.host}>
             <span className="host-mark" aria-hidden="true" /><span>{window.location.host}</span>
           </button>
-          {page === 'chat' && <button className="icon-button sources-toggle" type="button" ref={sourcesToggle}
+          {page === 'chat' && conversation && <button className="icon-button sources-toggle" type="button" ref={sourcesToggle}
             aria-label="Источники ответа" aria-pressed={sourcesOpen} aria-controls={sourcesOpen ? 'chat-sources' : undefined}
             title="Источники ответа" onClick={event => {
               if (sourcesOpen) {
@@ -457,7 +457,7 @@ function App() {
             onHistoryChange={history.reload} onLibrary={() => navigate('documents')} onSource={id => {
               navigate('documents')
               setDocumentId(id)
-            }} sourcesOpen={sourcesOpen} sourceDrawer={sourcesAreDrawer}
+            }} sourcesOpen={sourcesOpen && Boolean(conversation)} sourceDrawer={sourcesAreDrawer}
             onOpenSources={openSources} onCloseSources={closeSources} />}
           {page === 'documents' && <DocumentLibrary initialId={documentId} key={documentId ?? 'library'} />}
           {page === 'history' && <History history={history} onOpen={openConversation} onDelete={id => {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { ArrowRight, ArrowUp, ArrowUpRight, Brain, Check, Files, MessageSquareText, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
 import { jsonBody, message, request, streamRequest } from './api'
-import { ConsolePane } from './console'
+import { ConsolePane, KonturMark } from './console'
 
 type Source = { document_id: string; name: string; label: string; text: string }
 type Message = { id: number; role: 'user' | 'assistant'; text: string; sources: Source[] }
@@ -172,6 +172,7 @@ export function Chat({ initialId, onConversation, onHistoryChange, onSource, onL
   const [selectedReply, setSelectedReply] = useState<number>()
   const latestReply = messages.filter(item => item.role === 'assistant').at(-1)
   const activeReply = messages.find(item => item.id === selectedReply) ?? latestReply
+  const welcome = !loading && !messages.length && !pendingQuestion
 
   useEffect(() => {
     const abort = new AbortController()
@@ -238,21 +239,11 @@ export function Chat({ initialId, onConversation, onHistoryChange, onSource, onL
 
   return (
     <div className={`chat-layout${sourcesOpen && !sourceDrawer ? ' with-sources' : ''}`}>
-      <section className="chat-canvas" aria-labelledby="chat-title">
+      <section className={`chat-canvas${welcome ? ' chat-canvas-welcome' : ''}`} aria-labelledby="chat-title">
         <h1 className="visually-hidden" id="chat-title">Чат</h1>
-        <div className="transcript" ref={transcript}>
+        {!welcome && <div className="transcript" ref={transcript}>
           <div className="thread" role="log" aria-label="Стенограмма диалога">
             {loading && <p className="panel-message">Открываем диалог…</p>}
-            {!loading && !messages.length && !pendingQuestion && (
-              <div className="chat-welcome">
-                <p className="cap">Новый диалог</p>
-                <h2 className="ask">Что хотите узнать из документов?</h2>
-                <p>Задайте вопрос по материалам из библиотеки. Вместе с ответом КонтурAI покажет подходящие цитаты.</p>
-                <button className="welcome-link" type="button" onClick={onLibrary}>
-                  <Files size={16} aria-hidden="true" /><span>Открыть библиотеку документов</span><ArrowRight size={15} aria-hidden="true" />
-                </button>
-              </div>
-            )}
             {messages.map(item => item.role === 'user' ? (
               <article className="chat-question" key={item.id}>
                 <p className="cap">Вы спросили</p>
@@ -282,27 +273,38 @@ export function Chat({ initialId, onConversation, onHistoryChange, onSource, onL
             {pendingQuestion && <article className="chat-question"><p className="cap">Вы спросили</p><h2 className="ask">{pendingQuestion}</h2></article>}
             {progress && <p className="chat-progress" role="status"><span className="spinner" aria-hidden="true" />{progress}</p>}
           </div>
-        </div>
-        <form className="composer" onSubmit={event => { event.preventDefault(); void send() }}>
-          <div className="thread">
-            {error && <p className="inline-error" role="alert">{error}</p>}
-            <div className="composer-row">
-              <textarea aria-label="Вопрос по документам" placeholder="Спросите по документам…" rows={1} maxLength={1600}
-                disabled={Boolean(pendingQuestion) || loading} value={question} onChange={event => setQuestion(event.target.value)}
-                onKeyDown={event => {
-                  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
-                    event.preventDefault()
-                    void send()
-                  }
-                }} />
-              <button className="composer-send" type="submit" aria-label="Отправить" title="Отправить (Ctrl + Enter)"
-                disabled={!question.trim() || Boolean(pendingQuestion) || loading}>
-                <ArrowUp size={17} aria-hidden="true" />
-              </button>
+        </div>}
+        <div className="chat-entry">
+          {welcome && <header className="chat-welcome">
+            <KonturMark />
+            <h2>Что хотите узнать?</h2>
+          </header>}
+          <form className="composer" onSubmit={event => { event.preventDefault(); void send() }}>
+            <div className="thread">
+              {error && <p className="inline-error" role="alert">{error}</p>}
+              <div className="composer-row">
+                <textarea aria-label="Вопрос по документам" placeholder="Спросите по документам…" rows={1} maxLength={1600}
+                  disabled={Boolean(pendingQuestion) || loading} value={question} onChange={event => setQuestion(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+                      event.preventDefault()
+                      void send()
+                    }
+                  }} />
+                <div className="composer-actions">
+                  {welcome && <button className="composer-library" type="button" aria-label="Открыть библиотеку документов" onClick={onLibrary}>
+                    <Files size={16} aria-hidden="true" />Библиотека
+                  </button>}
+                  <button className="composer-send" type="submit" aria-label="Отправить" title="Отправить (Ctrl + Enter)"
+                    disabled={!question.trim() || Boolean(pendingQuestion) || loading}>
+                    <ArrowUp size={17} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+              {!welcome && <div className="composer-foot"><span>Ctrl ↵ отправить</span><span>{window.location.host}</span></div>}
             </div>
-            <div className="composer-foot"><span>Ctrl ↵ отправить</span><span>{window.location.host}</span></div>
-          </div>
-        </form>
+          </form>
+        </div>
       </section>
       {sourcesOpen && <SourcesPanel key={activeReply?.id} reply={activeReply} drawer={sourceDrawer} onClose={onCloseSources} onSource={onSource} />}
     </div>
